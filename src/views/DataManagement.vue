@@ -1,0 +1,688 @@
+<template>
+  <div class="layout">
+    <Sidebar />
+    <div class="main-content">
+      <TopBar breadcrumbHtml='首页 / <span>数据管理</span>' />
+      <div class="content">
+        <div class="page-header">
+          <button class="back-btn" @click="$router.push('/dashboard')"><i class="fas fa-arrow-left"></i> 返回</button>
+          <div>
+            <h2 class="page-title">数据管理</h2>
+            <p class="page-subtitle">上传、查看和编辑检验数据</p>
+          </div>
+        </div>
+
+        <div class="result-msg" v-if="resultMsg" :class="resultOk ? 'success' : 'error'">{{ resultMsg }}</div>
+
+        <div class="divider"><span>数据浏览</span></div>
+
+        <div class="search-bar">
+          <div class="search-group">
+            <label>分类</label>
+            <select v-model="filterCategory" @change="filterCategoryChanged">
+              <option value="">全部分类</option>
+              <option v-for="c in categories" :key="c.id" :value="c.name">{{ c.name }}</option>
+            </select>
+          </div>
+          <div class="search-group">
+            <label>品种筛选</label>
+            <select v-model="filterDrugId" @change="filterDrugChanged">
+              <option value="">全部品种</option>
+              <option v-for="d in filteredBrowseDrugs" :key="d.id" :value="d.id">{{ d.name }}</option>
+            </select>
+          </div>
+          <div class="search-group">
+            <label>项目筛选</label>
+            <select v-model="filterTestItemId" @change="loadData">
+              <option value="">全部项目</option>
+              <option v-for="ti in filterTestItemOptions" :key="ti.id" :value="ti.id">{{ ti.name }}</option>
+            </select>
+          </div>
+          <div class="search-group">
+            <label>年份</label>
+            <select v-model="filterYear" @change="loadData">
+              <option value="">全部年份</option>
+              <option v-for="y in years" :key="y" :value="y">{{ y }}</option>
+            </select>
+          </div>
+          <button class="tool-btn" @click="loadData"><i class="fas fa-search"></i> 查询</button>
+        </div>
+
+          <div class="table-card">
+          <div class="table-header">
+            <h3><i class="fas fa-table"></i> 检验数据 <span style="font-size:13px;color:#90a4ae;font-weight:400">（共 {{ dataList.length }} 条）</span></h3>
+            <div style="display:flex;align-items:center;gap:12px">
+              <button v-if="selectedIds.size > 0" class="btn-cancel" style="padding:6px 14px;font-size:12px;color:#c62828;border-color:#ffcdd2" @click="handleBatchDelete">删除所选 ({{ selectedIds.size }})</button>
+              <div class="page-size">
+                <span>每页</span>
+                <select v-model="pageSize" @change="currentPage = 1">
+                  <option value="10">10</option>
+                  <option value="25">25</option>
+                  <option value="50">50</option>
+                  <option value="100">100</option>
+                </select>
+                <span>条</span>
+              </div>
+            </div>
+          </div>
+          <table>
+            <thead>
+              <tr><th style="width:36px"><input type="checkbox" :checked="allSelected" @change="toggleAll"></th><th>品名</th><th>批号</th><th>报告书编号</th><th>报告日期</th><th>检验项目</th><th>单位</th><th>标准范围</th><th>结果</th><th>操作</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="row in pagedData" :key="row.id" :class="{ 'row-selected': selectedIds.has(row.id) }">
+                <td><input type="checkbox" :checked="selectedIds.has(row.id)" @change="toggleRow(row.id)"></td>
+                <td>{{ row.drug_name || '-' }}</td>
+                <td>{{ row.batch_number }}</td>
+                <td>{{ row.report_number || '-' }}</td>
+                <td>{{ row.test_date || '-' }}</td>
+                <td>{{ row.test_item_name || '-' }}</td>
+                <td>{{ row.unit || '-' }}</td>
+                <td>{{ row.lower_limit && row.upper_limit ? row.lower_limit + (row.unit||'') + '~' + row.upper_limit + (row.unit||'') : row.lower_limit ? '≥' + row.lower_limit + (row.unit||'') : row.upper_limit ? '≤' + row.upper_limit + (row.unit||'') : '应符合规定' }}</td>
+                <td><strong>{{ row.result }}</strong></td>
+                <td>
+                  <button class="action-link" @click="openEdit(row)" title="编辑"><i class="fas fa-edit"></i></button>
+                  <button class="action-link danger" @click="handleDelete(row)" title="删除"><i class="fas fa-trash"></i></button>
+                </td>
+              </tr>
+              <tr v-if="pagedData.length === 0">
+                <td colspan="10" style="text-align:center;padding:40px;color:#90a4ae">暂无数据</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="pagination">
+            <div class="pagination-left">
+              <div v-if="selectedIds.size > 0" class="batch-inline">
+                <span>已选 {{ selectedIds.size }} 条</span>
+                <button class="btn-cancel" style="padding:4px 12px;font-size:12px;color:#c62828;border-color:#ffcdd2" @click="handleBatchDelete">批量删除</button>
+              </div>
+            </div>
+            <div class="pagination-right" v-if="totalPages > 1">
+              <span :class="{ disabled: currentPage <= 1 }" @click="goPage(currentPage - 1)">上一页</span>
+              <span v-for="p in pageNumbers" :key="p" :class="{ active: p === currentPage }" @click="p !== '...' && goPage(p)">{{ p }}</span>
+              <span :class="{ disabled: currentPage >= totalPages }" @click="goPage(currentPage + 1)">下一页</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="divider" style="margin-top:30px"><span>手动录入</span></div>
+
+        <div class="manual-card">
+          <div class="form-row">
+            <div class="form-group"><label>分类</label>
+              <select v-model="manualCategory" @change="manualCategoryChanged">
+                <option value="">全部分类</option>
+                <option v-for="c in categories" :key="c.id" :value="c.name">{{ c.name }}</option>
+              </select>
+            </div>
+            <div class="form-group"><label>品名 <span style="color:#c62828">*</span></label>
+              <select v-model="manual.drugId" @change="onDrugChange">
+                <option value="">请选择品种</option>
+                <option v-for="d in filteredManualDrugs" :key="d.id" :value="d.id">{{ d.name }} {{ d.spec }}</option>
+              </select>
+            </div>
+            <div class="form-group"><label>批号 <span style="color:#c62828">*</span></label><input type="text" v-model="manual.batch" placeholder="如：20260501"></div>
+            <div class="form-group"><label>报告书编号</label><input type="text" v-model="manual.reportNo" placeholder="如：C01202-250028"></div>
+            <div class="form-group"><label>报告日期 <span style="color:#c62828">*</span></label><input type="date" v-model="manual.testDate"></div>
+          </div>
+          <div class="manual-items">
+            <div class="manual-item" v-for="(item, idx) in manual.items" :key="idx">
+              <div class="form-group" style="flex:1.5"><label>检验项目</label>
+                <select v-model="item.itemId" @change="onItemSelect(idx)">
+                  <option value="">请选择</option>
+                  <option v-for="ti in manualItemOptions" :key="ti.id" :value="ti.id">{{ ti.name }}</option>
+                </select>
+              </div>
+              <div class="form-group" style="flex:1"><label>单位</label><div style="padding:8px 0;font-size:13px;color:#37474f">{{ item.unit || '-' }}</div></div>
+              <div class="form-group" style="flex:1.5"><label>范围</label><div style="padding:8px 0;font-size:13px;color:#37474f">{{ item.lo && item.hi ? item.lo + (item.unit||'') + '~' + item.hi + (item.unit||'') : item.lo ? '≥' + item.lo + (item.unit||'') : item.hi ? '≤' + item.hi + (item.unit||'') : '应符合规定' }}</div></div>
+              <div class="form-group" style="flex:1"><label>结果</label><input type="text" v-model="item.result" placeholder="结果值"></div>
+              <button class="item-remove" @click="removeManualItem(idx)" v-if="manual.items.length > 1">&times;</button>
+            </div>
+          </div>
+          <div class="manual-actions">
+            <button class="tool-btn" @click="addManualItem"><i class="fas fa-plus"></i> 增加项目</button>
+            <button class="btn-save" @click="saveManual" :disabled="manualSaving">{{ manualSaving ? '保存中...' : '保存录入' }}</button>
+          </div>
+        </div>
+
+        <div class="divider" style="margin-top:40px"><span>数据导入</span></div>
+
+        <div class="format-card">
+          <h3><i class="fas fa-info-circle"></i> 文件格式说明</h3>
+          <div class="table-preview">
+            <table>
+              <thead><tr><th>批号</th><th>报告书编号</th><th>报告日期</th><th>检验项目1</th><th>检验项目2</th><th>...</th></tr></thead>
+              <tbody>
+                <tr><td>AMX20260501</td><td>BG2026-001</td><td>20260510</td><td>98.5</td><td>0.85</td><td>...</td></tr>
+                <tr><td>AMX20260415</td><td>BG2026-002</td><td>20260425</td><td>97.2</td><td>0.92</td><td>...</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>第一行为检验项目表头，第一列为批号，第二列为报告书编号，第三列为报告日期（YYYYMMDD），后续列为检验结果</p>
+        </div>
+
+        <div class="upload-card">
+          <div class="upload-area" @drop.prevent="handleDrop" @dragover.prevent @click="$refs.fileInput.click()">
+            <i class="fas fa-cloud-upload-alt"></i>
+            <h3>拖拽 Excel/CSV 文件到此处，或点击选择</h3>
+            <p>支持 .xlsx / .xls / .csv 格式，可同时选择多个文件</p>
+            <input type="file" ref="fileInput" accept=".xlsx,.xls,.csv" @change="handleFileSelect" multiple hidden>
+          </div>
+          <div class="upload-form" v-if="selectedFiles.length > 0">
+            <div class="file-list">
+              <div class="file-item" v-for="(sf, idx) in selectedFiles" :key="idx">
+                <div class="file-info">
+                  <i class="fas fa-file-excel"></i>
+                  <span class="file-name">{{ sf.file.name }}</span>
+                  <span class="file-size">({{ (sf.file.size / 1024).toFixed(1) }} KB)</span>
+                </div>
+                <select v-model="sf.category" class="file-cat-select" @change="sf.drugId = ''">
+                  <option value="">分类</option>
+                  <option v-for="c in categories" :key="c.id" :value="c.name">{{ c.name }}</option>
+                </select>
+                <select v-model="sf.drugId" class="file-drug-select">
+                  <option value="">品种</option>
+                  <option v-for="d in drugsForFile(sf)" :key="d.id" :value="d.id">{{ d.name }}</option>
+                </select>
+                <button class="file-remove" @click="removeFile(idx)" title="移除此文件"><i class="fas fa-times"></i></button>
+              </div>
+            </div>
+            <div class="upload-actions">
+              <button class="btn-cancel" @click="clearFiles">取消全部</button>
+              <button class="btn-save" @click="handleImport" :disabled="importing || !hasValidFiles">{{ importing ? '导入中...' : '开始导入' }}</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="table-card" style="margin-top:20px">
+          <div class="table-header"><h3><i class="fas fa-history"></i> 导入历史</h3></div>
+          <table>
+            <thead><tr><th>文件名</th><th>数据条数</th><th>批次数量</th><th>导入时间</th></tr></thead>
+            <tbody>
+              <tr v-for="imp in imports" :key="imp.id">
+                <td>{{ imp.filename }}</td><td>{{ imp.total_rows }}</td><td>{{ imp.batch_count }}</td><td>{{ imp.created_at }}</td>
+              </tr>
+              <tr v-if="imports.length === 0">
+                <td colspan="4" style="text-align:center;padding:40px;color:#90a4ae">暂无导入记录</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" v-if="showEdit" @click.self="showEdit = false">
+    <div class="modal">
+      <div class="modal-header"><h3>编辑数据</h3><i class="fas fa-times" @click="showEdit = false"></i></div>
+      <div class="modal-body">
+        <div class="form-row">
+          <div class="form-group"><label>批号</label><input type="text" v-model="editForm.batch_number"></div>
+          <div class="form-group"><label>报告书编号</label><input type="text" v-model="editForm.report_number"></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label>检验日期</label><input type="date" v-model="editForm.test_date"></div>
+          <div class="form-group"><label>结果</label><input type="text" v-model="editForm.result"></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label>检验员</label><input type="text" v-model="editForm.tester"></div>
+          <div class="form-group"><label>仪器</label><input type="text" v-model="editForm.instrument"></div>
+          <div class="form-group"><label>状态</label>
+            <select v-model="editForm.status">
+              <option value="pass">合格</option>
+              <option value="warn">预警</option>
+              <option value="fail">不合格</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-cancel" @click="showEdit = false">取消</button>
+        <button class="btn-save" @click="handleEditSave" :disabled="saving">{{ saving ? '保存中...' : '保存' }}</button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { ref, computed, onMounted } from 'vue'
+import Sidebar from '../components/Sidebar.vue'
+import TopBar from '../components/TopBar.vue'
+
+const imports = ref([])
+const drugs = ref([])
+const dataList = ref([])
+const selectedFiles = ref([])
+const importing = ref(false)
+const resultMsg = ref('')
+const resultOk = ref(false)
+const filterDrugId = ref('')
+const filterCategory = ref('')
+const filterTestItemId = ref('')
+const filterTestItemOptions = ref([])
+const filterYear = ref('')
+const selectedIds = ref(new Set())
+const years = ref([])
+const categories = ref([])
+
+const filteredBrowseDrugs = computed(() => {
+  if (!filterCategory.value) return drugs.value
+  return drugs.value.filter(d => d.category === filterCategory.value)
+})
+
+function drugsForFile(sf) {
+  if (!sf.category) return drugs.value
+  return drugs.value.filter(d => d.category === sf.category)
+}
+
+const hasValidFiles = computed(() =>
+  selectedFiles.value.length > 0 && selectedFiles.value.some(sf => sf.drugId)
+)
+
+const allSelected = computed(() =>
+  pagedData.value.length > 0 && pagedData.value.every(r => selectedIds.value.has(r.id))
+)
+
+function toggleRow(id) {
+  const s = new Set(selectedIds.value)
+  if (s.has(id)) { s.delete(id) } else { s.add(id) }
+  selectedIds.value = s
+}
+
+function toggleAll() {
+  if (allSelected.value) {
+    selectedIds.value = new Set()
+  } else {
+    selectedIds.value = new Set(pagedData.value.map(r => r.id))
+  }
+}
+
+function filterCategoryChanged() {
+  filterDrugId.value = ''
+  filterTestItemId.value = ''
+  filterTestItemOptions.value = []
+  loadData()
+}
+
+async function filterDrugChanged() {
+  filterTestItemId.value = ''
+  filterTestItemOptions.value = []
+  if (filterDrugId.value) {
+    const res = await fetch(`/api/test-items?drugId=${filterDrugId.value}`).then(r => r.json())
+    if (res.success) filterTestItemOptions.value = res.data
+  }
+  loadData()
+}
+const showEdit = ref(false)
+const saving = ref(false)
+const editForm = ref({})
+const pageSize = ref(10)
+const currentPage = ref(1)
+
+const totalPages = computed(() => Math.max(1, Math.ceil(dataList.value.length / pageSize.value)))
+
+const pagedData = computed(() => {
+  const start = (currentPage.value - 1) * pageSize.value
+  return dataList.value.slice(start, start + pageSize.value)
+})
+
+const pageNumbers = computed(() => {
+  const total = totalPages.value
+  if (total <= 7) return Array.from({length: total}, (_, i) => i + 1)
+  const pages = [1]
+  if (currentPage.value > 3) pages.push('...')
+  for (let i = Math.max(2, currentPage.value - 1); i <= Math.min(total - 1, currentPage.value + 1); i++) pages.push(i)
+  if (currentPage.value < total - 2) pages.push('...')
+  pages.push(total)
+  return pages
+})
+
+function goPage(p) {
+  if (p < 1 || p > totalPages.value) return
+  currentPage.value = p
+}
+
+// 手动录入
+const manualDrugs = ref([])
+const manualCategory = ref('')
+const filteredManualDrugs = computed(() => {
+  if (!manualCategory.value) return manualDrugs.value
+  return manualDrugs.value.filter(d => d.category === manualCategory.value)
+})
+const manualItemOptions = ref([])
+const manualSaving = ref(false)
+const manual = ref({
+  drugId: '', batch: '', reportNo: '', testDate: new Date().toISOString().slice(0, 10),
+  items: [{ itemId: '', result: '', unit: '', lo: '', hi: '' }]
+})
+
+function manualCategoryChanged() {
+  manual.value.drugId = ''
+  manualItemOptions.value = []
+  manual.value.items = [{ itemId: '', result: '', unit: '', lo: '', hi: '' }]
+}
+
+async function onDrugChange() {
+  manualItemOptions.value = []
+  if (!manual.value.drugId) return
+  const res = await fetch(`/api/test-items?drugId=${manual.value.drugId}`).then(r => r.json())
+  if (res.success) manualItemOptions.value = res.data
+}
+
+function onItemSelect(idx) {
+  const item = manual.value.items[idx]
+  if (!item) return
+  item.unit = ''
+  item.lo = ''
+  item.hi = ''
+  const ti = manualItemOptions.value.find(t => String(t.id) === String(item.itemId))
+  if (ti) {
+    item.unit = ti.unit || ''
+    item.lo = ti.lower_limit || ''
+    item.hi = ti.upper_limit || ''
+  }
+}
+
+function addManualItem() {
+  manual.value.items.push({ itemId: '', result: '' })
+}
+
+function removeManualItem(idx) {
+  manual.value.items.splice(idx, 1)
+}
+
+async function saveManual() {
+  if (!manual.value.drugId || !manual.value.batch.trim() || !manual.value.testDate) {
+    alert('请填写品名、批号和报告日期'); return
+  }
+  const validItems = manual.value.items.filter(i => i.itemId && i.result.trim())
+  if (!validItems.length) { alert('请至少填写一个检验项目及结果'); return }
+  manualSaving.value = true
+  try {
+    for (const item of validItems) {
+      let result = item.result.trim()
+      // 如果单位是%，用户输入100表示100%，存储时除以100
+      if (item.unit === '%' && !isNaN(parseFloat(result))) {
+        result = String(parseFloat((parseFloat(result) / 100).toFixed(10)))
+      }
+      await fetch('/api/test-data', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          drug_id: manual.value.drugId,
+          test_item_id: item.itemId,
+          batch_number: manual.value.batch.trim(),
+          report_number: manual.value.reportNo.trim(),
+          test_date: manual.value.testDate,
+          result: result,
+          tester: JSON.parse(localStorage.getItem('current_user') || '{}').username || 'admin'
+        })
+      })
+    }
+    alert('保存成功')
+    manual.value = {
+      drugId: '', batch: '', reportNo: '', testDate: new Date().toISOString().slice(0, 10),
+      items: [{ itemId: '', result: '', unit: '', lo: '', hi: '' }]
+    }
+    manualItemOptions.value = []
+    await loadData()
+  } catch { alert('保存失败') }
+  manualSaving.value = false
+}
+
+onMounted(async () => {
+  await loadImports()
+  const [drugRes, catRes] = await Promise.all([
+    fetch('/api/drugs').then(r => r.json()),
+    fetch('/api/drug-categories').then(r => r.json())
+  ])
+  if (drugRes.success) { drugs.value = drugRes.data; manualDrugs.value = drugRes.data }
+  if (catRes.success) categories.value = catRes.data
+  years.value = Array.from({length: 10}, (_, i) => String(2020 + i))
+  await loadData()
+})
+
+async function loadImports() {
+  const res = await fetch('/api/data/imports')
+  const data = await res.json()
+  if (data.success) imports.value = data.data
+}
+
+async function loadData() {
+  currentPage.value = 1
+  const params = new URLSearchParams()
+  if (filterDrugId.value) params.set('drugId', filterDrugId.value)
+  if (filterTestItemId.value) params.set('testItemId', filterTestItemId.value)
+  if (filterYear.value) params.set('year', filterYear.value)
+  const res = await fetch(`/api/test-data/manage?${params}`)
+  const d = await res.json()
+  if (d.success) {
+    if (filterCategory.value && !filterDrugId.value) {
+      const catDrugIds = new Set(drugs.value.filter(d => d.category === filterCategory.value).map(d => d.id))
+      dataList.value = d.data.filter(r => catDrugIds.has(r.drug_id))
+    } else {
+      dataList.value = d.data
+    }
+  }
+}
+
+function handleDrop(e) {
+  const files = Array.from(e.dataTransfer.files).filter(f => /\.(xlsx|xls|csv)$/i.test(f.name))
+  if (files.length === 0) { alert('请选择 Excel 或 CSV 文件'); return }
+  for (const f of files) {
+    if (!selectedFiles.value.find(sf => sf.file.name === f.name && sf.file.size === f.size)) {
+      selectedFiles.value.push({ file: f, drugId: '', category: '' })
+    }
+  }
+}
+
+function handleFileSelect(e) {
+  const files = Array.from(e.target.files).filter(f => /\.(xlsx|xls|csv)$/i.test(f.name))
+  if (files.length === 0) { alert('请选择 Excel 或 CSV 文件'); return }
+  for (const f of files) {
+    if (!selectedFiles.value.find(sf => sf.file.name === f.name && sf.file.size === f.size)) {
+      selectedFiles.value.push({ file: f, drugId: '', category: '' })
+    }
+  }
+  e.target.value = ''
+}
+
+function removeFile(idx) {
+  selectedFiles.value.splice(idx, 1)
+}
+
+function clearFiles() {
+  selectedFiles.value = []
+  resultMsg.value = ''
+}
+
+async function handleImport() {
+  const valid = selectedFiles.value.filter(sf => sf.drugId)
+  if (valid.length === 0) { alert('请为至少一个文件选择品种'); return }
+  importing.value = true; resultMsg.value = ''
+  let successCount = 0; let failCount = 0; const details = []
+  for (const sf of valid) {
+    const fd = new FormData()
+    fd.append('file', sf.file)
+    fd.append('drugId', sf.drugId)
+    try {
+      const r = await fetch('/api/data/import', { method: 'POST', body: fd })
+      const d = await r.json()
+      if (d.success) { successCount++; details.push(`${sf.file.name}: ${d.message}`) }
+      else { failCount++; details.push(`${sf.file.name}: ${d.message}`) }
+    } catch { failCount++; details.push(`${sf.file.name}: 导入失败`) }
+  }
+  resultMsg.value = `成功 ${successCount} 个文件，失败 ${failCount} 个文件`
+  resultOk.value = failCount === 0
+  if (successCount > 0) { clearFiles(); await loadImports(); await loadData() }
+  importing.value = false
+  alert(details.join('\n'))
+}
+
+function openEdit(row) {
+  editForm.value = {
+    id: row.id, batch_number: row.batch_number || '',
+    test_date: row.test_date ? row.test_date.slice(0, 10) : '',
+    result: row.result || '', unit: row.unit || '',
+    tester: row.tester || '',
+    instrument: row.instrument || '', status: row.status || 'pass',
+    report_number: row.report_number || ''
+  }
+  showEdit.value = true
+}
+
+async function handleEditSave() {
+  saving.value = true
+  try {
+    const body = { ...editForm.value }
+    // 百分比值存储时除以100（显示值15 → 存储值0.15）
+    if (body.unit === '%' && !isNaN(parseFloat(body.result))) {
+      body.result = String(parseFloat((parseFloat(body.result) / 100).toFixed(10)))
+    }
+    delete body.unit
+    const r = await fetch(`/api/test-data/${body.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    })
+    const d = await r.json()
+    if (d.success) { showEdit.value = false; await loadData() }
+    else alert(d.message)
+  } catch { alert('保存失败') }
+  saving.value = false
+}
+
+async function handleDelete(row) {
+  if (!confirm(`确定要删除批号「${row.batch_number}」的这条数据吗？`)) return
+  try {
+    const r = await fetch(`/api/test-data/${row.id}`, { method: 'DELETE' })
+    const d = await r.json()
+    if (d.success) await loadData()
+    else alert(d.message)
+  } catch { alert('删除失败') }
+}
+
+async function handleBatchDelete() {
+  if (selectedIds.value.size === 0) return
+  if (!confirm(`确定要删除所选 ${selectedIds.value.size} 条数据吗？`)) return
+  let success = 0; let fail = 0
+  for (const id of selectedIds.value) {
+    try {
+      const r = await fetch(`/api/test-data/${id}`, { method: 'DELETE' })
+      const d = await r.json()
+      if (d.success) success++; else fail++
+    } catch { fail++ }
+  }
+  selectedIds.value = new Set()
+  await loadData()
+  alert(`删除完成：成功 ${success} 条，失败 ${fail} 条`)
+}
+</script>
+
+<style scoped>
+.layout { display: flex; }
+* { margin: 0; padding: 0; box-sizing: border-box; }
+.main-content { margin-left: 240px; flex: 1; min-height: 100vh; background: #f5f7fa; color: #37474f; }
+.content { padding: 25px 30px; }
+.page-header { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 20px; }
+.back-btn { padding: 8px 16px; border: 1px solid #e0e0e0; border-radius: 8px; background: white; color: #546e7a; font-size: 13px; cursor: pointer; }
+.back-btn:hover { background: #f5f5f5; color: #1a237e; }
+.page-title { font-size: 20px; font-weight: 700; color: #1a237e; margin-bottom: 5px; }
+.page-subtitle { color: #90a4ae; font-size: 13px; margin-bottom: 0; }
+.format-card { background: white; border-radius: 14px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); padding: 20px; margin-bottom: 20px; }
+.format-card h3 { font-size: 15px; color: #1a237e; margin-bottom: 12px; }
+.table-preview { overflow-x: auto; margin-bottom: 8px; }
+.table-preview table { font-size: 12px; width: 100%; }
+.table-preview th { background: #f5f7fa; padding: 6px 10px; text-align: center; font-size: 11px; color: #78909c; }
+.table-preview td { padding: 6px 10px; text-align: center; border-bottom: 1px solid #f0f0f0; font-size: 12px; }
+.format-card p { font-size: 12px; color: #90a4ae; }
+.upload-card { background: white; border-radius: 16px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); padding: 24px; margin-bottom: 20px; }
+.upload-area { border: 2px dashed #b0bec5; border-radius: 12px; padding: 40px; text-align: center; cursor: pointer; transition: all 0.3s; }
+.upload-area:hover { border-color: #1a237e; background: #f5f7ff; }
+.upload-area i { font-size: 48px; color: #1a237e; margin-bottom: 12px; }
+.upload-area h3 { font-size: 15px; color: #37474f; margin-bottom: 6px; }
+.upload-area p { font-size: 12px; color: #90a4ae; }
+.upload-form { margin-top: 16px; padding: 16px; background: #f5f7fa; border-radius: 12px; }
+.form-row { display: flex; gap: 16px; margin-bottom: 12px; }
+.form-group { flex: 1; }
+.form-group label { display: block; font-size: 12px; color: #78909c; font-weight: 600; margin-bottom: 4px; }
+.form-group select, .form-group input { width: 100%; padding: 8px 12px; border: 1px solid #e0e0e0; border-radius: 8px; font-size: 13px; outline: none; }
+.upload-actions { display: flex; gap: 10px; justify-content: flex-end; }
+.btn-cancel, .btn-save { padding: 8px 20px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; border: none; }
+.btn-cancel { border: 1px solid #e0e0e0; background: white; }
+.btn-save { background: linear-gradient(135deg, #1a237e, #3949ab); color: white; }
+.btn-save:disabled { opacity: 0.7; }
+.result-msg { padding: 12px 18px; border-radius: 10px; font-size: 13px; font-weight: 600; margin-bottom: 20px; }
+.result-msg.success { background: #e8f5e9; color: #2e7d32; }
+.result-msg.error { background: #ffebee; color: #c62828; }
+
+.manual-card { background: white; border-radius: 16px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); padding: 20px; margin-bottom: 20px; }
+.manual-card .form-row { display: flex; gap: 14px; margin-bottom: 16px; flex-wrap: wrap; }
+.manual-card .form-group { display: flex; flex-direction: column; gap: 4px; min-width: 140px; flex: 1; }
+.manual-card .form-group label { font-size: 12px; color: #78909c; font-weight: 600; }
+.manual-card .form-group select, .manual-card .form-group input { padding: 8px 12px; border: 1px solid #e0e0e0; border-radius: 8px; font-size: 13px; outline: none; }
+.manual-items { border-top: 1px solid #f0f0f0; padding-top: 14px; margin-bottom: 14px; }
+.manual-item { display: flex; gap: 10px; align-items: flex-end; margin-bottom: 10px; }
+.manual-item .form-group { flex: 1; }
+.manual-item .form-group select { width: 100%; }
+.item-remove { background: none; border: none; color: #c62828; font-size: 22px; cursor: pointer; padding: 0 4px 8px; }
+.manual-actions { display: flex; gap: 12px; align-items: center; }
+
+.file-list { border-top: 1px solid #e0e0e0; padding-top: 12px; margin-bottom: 14px; }
+.file-item { display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: white; border: 1px solid #e8e8e8; border-radius: 10px; margin-bottom: 8px; }
+.file-info { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.file-info i { font-size: 20px; color: #1a237e; }
+.file-name { font-size: 13px; font-weight: 600; color: #37474f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file-size { font-size: 11px; color: #90a4ae; white-space: nowrap; }
+.file-cat-select { width: 130px; padding: 6px 10px; border: 1px solid #e0e0e0; border-radius: 8px; font-size: 12px; outline: none; flex-shrink: 0; }
+.file-drug-select { width: 200px; padding: 6px 10px; border: 1px solid #e0e0e0; border-radius: 8px; font-size: 12px; outline: none; flex-shrink: 0; }
+.file-remove { background: none; border: none; color: #c62828; font-size: 16px; cursor: pointer; padding: 4px 8px; border-radius: 6px; flex-shrink: 0; }
+.file-remove:hover { background: #ffebee; }
+
+.divider { text-align: center; margin: 30px 0 20px; }
+.divider span { background: #f5f7fa; padding: 0 16px; color: #1a237e; font-size: 16px; font-weight: 700; position: relative; }
+
+.search-bar { background: white; border-radius: 14px; padding: 14px 20px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); margin-bottom: 20px; display: flex; gap: 16px; align-items: flex-end; }
+.search-group { display: flex; flex-direction: column; gap: 4px; }
+.search-group label { font-size: 12px; color: #78909c; font-weight: 600; }
+.search-group select, .search-group input { padding: 8px 12px; border: 1px solid #e0e0e0; border-radius: 8px; font-size: 13px; min-width: 140px; outline: none; }
+.tool-btn { padding: 8px 18px; border: 1px solid #e0e0e0; border-radius: 8px; background: white; font-size: 13px; cursor: pointer; font-weight: 600; }
+.tool-btn:hover { border-color: #1a237e; color: #1a237e; }
+
+.table-card { background: white; border-radius: 16px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); overflow: hidden; }
+.table-header { padding: 18px 24px; border-bottom: 1px solid #f0f0f0; display: flex; justify-content: space-between; align-items: center; }
+.table-header h3 { font-size: 16px; color: #1a237e; }
+.page-size { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #78909c; }
+.page-size select { padding: 4px 8px; border: 1px solid #e0e0e0; border-radius: 6px; font-size: 12px; outline: none; }
+
+.pagination { padding: 14px 24px; display: flex; justify-content: space-between; align-items: center; border-top: 1px solid #f0f0f0; }
+.pagination-left { display: flex; align-items: center; }
+.pagination-right { display: flex; gap: 6px; }
+.pagination-right span { padding: 5px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; border: 1px solid #e0e0e0; color: #546e7a; }
+.pagination-right span.active { background: #1a237e; color: white; border-color: #1a237e; }
+.pagination-right span.disabled { opacity: 0.4; cursor: not-allowed; }
+.batch-inline { display: flex; align-items: center; gap: 10px; font-size: 13px; color: #37474f; }
+.pagination span { padding: 5px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; border: 1px solid #e0e0e0; color: #546e7a; }
+.pagination span.active { background: #1a237e; color: white; border-color: #1a237e; }
+.pagination span.disabled { opacity: 0.4; cursor: not-allowed; }
+table { width: 100%; border-collapse: collapse; }
+th { background: #f8f9fa; padding: 12px 14px; text-align: left; font-size: 12px; color: #78909c; font-weight: 600; }
+td { padding: 12px 14px; font-size: 13px; border-bottom: 1px solid #f5f5f5; }
+tr:hover { background: #fafafa; }
+tr.row-selected { background: #e8eaf6; }
+table input[type="checkbox"] { width: 16px; height: 16px; cursor: pointer; accent-color: #1a237e; }
+.status-badge { padding: 2px 10px; border-radius: 12px; font-size: 11px; font-weight: 600; }
+.status-badge.pass { background: #e8f5e9; color: #2e7d32; }
+.status-badge.warn { background: #fff3e0; color: #ef6c00; }
+.status-badge.fail { background: #ffebee; color: #c62828; }
+.action-link { background: none; border: none; cursor: pointer; padding: 4px 8px; color: #1565c0; font-size: 14px; }
+.action-link.danger { color: #c62828; }
+
+.modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.4); display: flex; align-items: center; justify-content: center; z-index: 200; }
+.modal { background: white; border-radius: 16px; width: 520px; box-shadow: 0 20px 60px rgba(0,0,0,0.2); }
+.modal-header { padding: 20px 24px; border-bottom: 1px solid #f0f0f0; display: flex; justify-content: space-between; align-items: center; }
+.modal-header h3 { font-size: 16px; color: #1a237e; }
+.modal-header i { cursor: pointer; color: #90a4ae; font-size: 18px; }
+.modal-body { padding: 20px 24px; }
+.modal-footer { padding: 16px 24px; border-top: 1px solid #f0f0f0; display: flex; justify-content: flex-end; gap: 10px; }
+</style>

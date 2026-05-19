@@ -1,0 +1,134 @@
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>药品检验实验室数据趋势分析系统 - 登录</title>
+<link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" rel="stylesheet">
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+    font-family: 'Microsoft YaHei', sans-serif;
+    background: linear-gradient(135deg, #1a237e 0%, #283593 50%, #3949ab 100%);
+    min-height: 100vh;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+}
+.login-container {
+    background: rgba(255,255,255,0.95);
+    border-radius: 20px;
+    padding: 50px 60px;
+    box-shadow: 0 25px 80px rgba(0,0,0,0.3);
+    width: 480px;
+    text-align: center;
+}
+.logo-section {
+    margin-bottom: 35px;
+}
+.logo-section i {
+    font-size: 60px;
+    color: #1a237e;
+    margin-bottom: 15px;
+}
+.logo-section h1 {
+    font-size: 22px;
+    color: #1a237e;
+    font-weight: 700;
+    letter-spacing: 1px;
+}
+.logo-section p {
+    color: #78909c;
+    font-size: 13px;
+    margin-top: 5px;
+}
+.input-group {
+    position: relative;
+    margin-bottom: 20px;
+}
+.input-group i {
+    position: absolute;
+    left: 18px;
+    top: 50%;
+    transform: translateY(-50%);
+    color: #1a237e;
+    font-size: 16px;
+}
+.input-group input {
+    width: 100%;
+    padding: 14px 15px 14px 48px;
+    border: 2px solid #e3f2fd;
+    border-radius: 12px;
+    font-size: 14px;
+    transition: all 0.3s;
+    outline: none;
+}
+.input-group input:focus {
+    border-color: #1a237e;
+    box-shadow: 0 0 0 4px rgba(26,35,126,0.1);
+}
+.options {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 25px;
+    font-size: 13px;
+}
+.options label {
+    color: #546e7a;
+    cursor: pointer;
+}
+.options a {
+    color: #1a237e;
+    text-decoration: none;
+    font-weight: 600;
+}
+.login-btn {
+    width: 100%;
+    padding: 14px;
+    background: linear-gradient(135deg, #1a237e, #3949ab);
+    color: white;
+    border: none;
+    border-radius: 12px;
+    font-size: 16px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.3s;
+    letter-spacing: 2px;
+}
+.login-btn:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 10px 30px rgba(26,35,126,0.3);
+}
+.footer-text {
+    margin-top: 30px;
+    color: #90a4ae;
+    font-size: 12px;
+}
+</style>
+</head>
+<body>
+<div class="login-container">
+    <div class="logo-section">
+        <i class="fas fa-flask-vial"></i>
+        <h1>药品检验实验室数据趋势分析系统</h1>
+        <p>Pharmaceutical Testing Lab Data Trend Analysis System</p>
+    </div>
+    <div class="input-group">
+        <i class="fas fa-user"></i>
+        <input type="text" placeholder="请输入用户名 / 工号" value="admin">
+    </div>
+    <div class="input-group">
+        <i class="fas fa-lock"></i>
+        <input type="password" placeholder="请输入密码" value="********">
+    </div>
+    <div class="options">
+        <label><input type="checkbox" checked> 记住登录</label>
+        <a href="#">忘记密码？</a>
+    </div>
+    <button class="login-btn">登 录</button>
+    <div class="footer-text">
+        © 2026 药品检验实验室 | 版本 v2.1.0 | 符合GMP/GSP规范
+    </div>
+</div>
+</body>
+</html>

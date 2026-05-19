@@ -1,0 +1,497 @@
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>预警与异常管理 - 药品检验实验室</title>
+<link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" rel="stylesheet">
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: 'Microsoft YaHei', sans-serif; background: #f5f7fa; color: #37474f; }
+
+.sidebar {
+    position: fixed; left: 0; top: 0; width: 240px; height: 100vh;
+    background: linear-gradient(180deg, #1a237e, #283593);
+    color: white; z-index: 100; overflow-y: auto;
+}
+.sidebar-header {
+    padding: 25px 20px; text-align: center;
+    border-bottom: 1px solid rgba(255,255,255,0.1);
+}
+.sidebar-header i { font-size: 36px; margin-bottom: 10px; display: block; }
+.sidebar-header h3 { font-size: 15px; font-weight: 600; }
+.nav-menu { padding: 15px 0; }
+.nav-item {
+    display: flex; align-items: center; padding: 14px 24px;
+    cursor: pointer; transition: all 0.3s; font-size: 14px;
+}
+.nav-item:hover, .nav-item.active {
+    background: rgba(255,255,255,0.15);
+    border-left: 4px solid #64b5f6;
+}
+.nav-item i { width: 24px; margin-right: 12px; font-size: 16px; }
+.nav-item.active { background: rgba(255,255,255,0.2); }
+
+.main-content { margin-left: 240px; }
+.top-bar {
+    background: white; padding: 15px 30px;
+    display: flex; justify-content: space-between; align-items: center;
+    box-shadow: 0 2px 10px rgba(0,0,0,0.05); position: sticky; top: 0; z-index: 50;
+}
+.breadcrumb { color: #78909c; font-size: 13px; }
+.breadcrumb span { color: #1a237e; font-weight: 600; }
+.user-info { display: flex; align-items: center; gap: 15px; }
+.user-info .badge {
+    background: #e3f2fd; color: #1565c0; padding: 5px 12px;
+    border-radius: 20px; font-size: 12px; font-weight: 600;
+}
+.user-avatar {
+    width: 38px; height: 38px; border-radius: 50%;
+    background: linear-gradient(135deg, #1a237e, #3949ab);
+    display: flex; align-items: center; justify-content: center;
+    color: white; font-weight: 600;
+}
+
+.content { padding: 25px 30px; }
+.page-title { font-size: 20px; font-weight: 700; color: #1a237e; margin-bottom: 5px; }
+.page-subtitle { color: #90a4ae; font-size: 13px; margin-bottom: 25px; }
+
+/* 预警统计卡片 */
+.alert-stats {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; margin-bottom: 25px;
+}
+.alert-stat-card {
+    background: white; border-radius: 16px; padding: 22px;
+    box-shadow: 0 4px 15px rgba(0,0,0,0.05);
+    display: flex; align-items: center; gap: 16px;
+    border-left: 4px solid;
+    transition: transform 0.3s;
+}
+.alert-stat-card:hover { transform: translateY(-3px); }
+.alert-stat-card.critical { border-left-color: #c62828; }
+.alert-stat-card.warning { border-left-color: #ef6c00; }
+.alert-stat-card.info { border-left-color: #1565c0; }
+.alert-stat-card.success { border-left-color: #2e7d32; }
+.alert-stat-icon {
+    width: 50px; height: 50px; border-radius: 12px;
+    display: flex; align-items: center; justify-content: center; font-size: 22px;
+}
+.alert-stat-card.critical .alert-stat-icon { background: #ffebee; color: #c62828; }
+.alert-stat-card.warning .alert-stat-icon { background: #fff3e0; color: #ef6c00; }
+.alert-stat-card.info .alert-stat-icon { background: #e3f2fd; color: #1565c0; }
+.alert-stat-card.success .alert-stat-icon { background: #e8f5e9; color: #2e7d32; }
+.alert-stat-info h4 { font-size: 28px; font-weight: 700; }
+.alert-stat-card.critical h4 { color: #c62828; }
+.alert-stat-card.warning h4 { color: #ef6c00; }
+.alert-stat-card.info h4 { color: #1565c0; }
+.alert-stat-card.success h4 { color: #2e7d32; }
+.alert-stat-info p { font-size: 13px; color: #90a4ae; margin-top: 3px; }
+
+/* 预警规则设置 */
+.rules-section {
+    background: white; border-radius: 16px;
+    box-shadow: 0 4px 15px rgba(0,0,0,0.05); padding: 24px; margin-bottom: 25px;
+}
+.rules-header {
+    display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;
+}
+.rules-header h3 { font-size: 16px; color: #1a237e; }
+.add-rule-btn {
+    background: linear-gradient(135deg, #1a237e, #3949ab);
+    color: white; border: none; padding: 8px 18px;
+    border-radius: 8px; font-size: 13px; cursor: pointer;
+    display: flex; align-items: center; gap: 6px;
+}
+.rule-item {
+    border: 1px solid #f0f0f0; border-radius: 12px; padding: 18px 20px;
+    margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center;
+    transition: all 0.3s;
+}
+.rule-item:hover { border-color: #1a237e; box-shadow: 0 4px 12px rgba(26,35,126,0.08); }
+.rule-info h4 { font-size: 14px; color: #37474f; margin-bottom: 6px; }
+.rule-info p { font-size: 12px; color: #90a4ae; }
+.rule-meta { display: flex; gap: 15px; align-items: center; }
+.rule-status {
+    padding: 4px 12px; border-radius: 20px; font-size: 11px; font-weight: 600;
+}
+.rule-status.on { background: #e8f5e9; color: #2e7d32; }
+.rule-status.off { background: #ffebee; color: #c62828; }
+.rule-actions { display: flex; gap: 8px; }
+.rule-actions i {
+    width: 32px; height: 32px; border-radius: 8px;
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer; font-size: 13px; transition: all 0.3s;
+}
+.rule-actions i.edit { background: #e3f2fd; color: #1565c0; }
+.rule-actions i.delete { background: #ffebee; color: #c62828; }
+
+/* 预警列表 */
+.alert-list-card {
+    background: white; border-radius: 16px;
+    box-shadow: 0 4px 15px rgba(0,0,0,0.05); overflow: hidden;
+}
+.alert-list-header {
+    padding: 18px 24px; border-bottom: 1px solid #f0f0f0;
+    display: flex; justify-content: space-between; align-items: center;
+}
+.alert-list-header h3 { font-size: 16px; color: #1a237e; }
+.alert-tabs { display: flex; gap: 4px; }
+.alert-tab {
+    padding: 6px 14px; border-radius: 8px; font-size: 12px;
+    cursor: pointer; border: none; background: transparent; color: #78909c; font-weight: 600;
+}
+.alert-tab.active { background: #1a237e; color: white; }
+
+.alert-item {
+    padding: 18px 24px; border-bottom: 1px solid #f5f5f5;
+    display: flex; gap: 16px; align-items: flex-start;
+    transition: background 0.3s;
+}
+.alert-item:hover { background: #fafafa; }
+.alert-icon {
+    width: 44px; height: 44px; border-radius: 12px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 18px; flex-shrink: 0;
+}
+.alert-icon.critical { background: #ffebee; color: #c62828; }
+.alert-icon.warning { background: #fff3e0; color: #ef6c00; }
+.alert-icon.info { background: #e3f2fd; color: #1565c0; }
+.alert-content { flex: 1; }
+.alert-content h4 { font-size: 14px; color: #37474f; margin-bottom: 5px; }
+.alert-content p { font-size: 12px; color: #90a4ae; line-height: 1.6; }
+.alert-content .alert-detail {
+    display: flex; gap: 15px; margin-top: 8px; flex-wrap: wrap;
+}
+.alert-detail span {
+    font-size: 11px; padding: 3px 10px; border-radius: 6px; background: #f5f5f5; color: #78909c;
+}
+.alert-time { font-size: 12px; color: #90a4ae; white-space: nowrap; }
+.alert-actions-right { display: flex; gap: 8px; align-items: center; }
+.alert-actions-right button {
+    padding: 6px 14px; border-radius: 6px; font-size: 12px;
+    cursor: pointer; border: none; font-weight: 600;
+}
+.btn-handle { background: #e3f2fd; color: #1565c0; }
+.btn-ignore { background: #f5f5f5; color: #78909c; }
+
+/* 控制图预览 */
+.control-chart-card {
+    background: white; border-radius: 16px;
+    box-shadow: 0 4px 15px rgba(0,0,0,0.05); padding: 24px; margin-bottom: 25px;
+}
+.control-chart-card h3 { font-size: 16px; color: #1a237e; margin-bottom: 18px; }
+</style>
+</head>
+<body>
+<div class="sidebar">
+    <div class="sidebar-header">
+        <i class="fas fa-flask-vial"></i>
+        <h3>药品检验实验室</h3>
+    </div>
+    <div class="nav-menu">
+        <div class="nav-item"><i class="fas fa-chart-line"></i> 数据趋势分析</div>
+        <div class="nav-item"><i class="fas fa-capsules"></i> 品种管理</div>
+        <div class="nav-item"><i class="fas fa-vial"></i> 检验项目管理</div>
+        <div class="nav-item"><i class="fas fa-file-alt"></i> 检验报告</div>
+        <div class="nav-item"><i class="fas fa-microscope"></i> 仪器管理</div>
+        <div class="nav-item"><i class="fas fa-users"></i> 人员管理</div>
+        <div class="nav-item"><i class="fas fa-boxes"></i> 标准物质管理</div>
+        <div class="nav-item active"><i class="fas fa-shield-alt"></i> 质量控制</div>
+        <div class="nav-item"><i class="fas fa-cog"></i> 系统设置</div>
+    </div>
+</div>
+
+<div class="main-content">
+    <div class="top-bar">
+        <div class="breadcrumb">首页 / 质量控制 / <span>预警与异常管理</span></div>
+        <div class="user-info">
+            <span class="badge"><i class="fas fa-check-circle"></i> GMP合规</span>
+            <div class="user-avatar">张</div>
+            <span style="font-size:13px;font-weight:600;">张检验员</span>
+        </div>
+    </div>
+
+    <div class="content">
+        <h2 class="page-title">🚨 预警与异常管理</h2>
+        <p class="page-subtitle">实时监控检验数据异常，自动触发预警规则，支持偏差调查与OOS/OOT管理</p>
+
+        <!-- 预警统计 -->
+        <div class="alert-stats">
+            <div class="alert-stat-card critical">
+                <div class="alert-stat-icon"><i class="fas fa-exclamation-circle"></i></div>
+                <div class="alert-stat-info">
+                    <h4>8</h4>
+                    <p>严重异常 (OOS)</p>
+                </div>
+            </div>
+            <div class="alert-stat-card warning">
+                <div class="alert-stat-icon"><i class="fas fa-exclamation-triangle"></i></div>
+                <div class="alert-stat-info">
+                    <h4>15</h4>
+                    <p>趋势预警 (OOT)</p>
+                </div>
+            </div>
+            <div class="alert-stat-card info">
+                <div class="alert-stat-icon"><i class="fas fa-bell"></i></div>
+                <div class="alert-stat-info">
+                    <h4>23</h4>
+                    <p>待处理预警</p>
+                </div>
+            </div>
+            <div class="alert-stat-card success">
+                <div class="alert-stat-icon"><i class="fas fa-check-circle"></i></div>
+                <div class="alert-stat-info">
+                    <h4>142</h4>
+                    <p>本月已处理</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- 预警规则设置 -->
+        <div class="rules-section">
+            <div class="rules-header">
+                <h3><i class="fas fa-sliders-h"></i> 智能预警规则配置</h3>
+                <button class="add-rule-btn"><i class="fas fa-plus"></i> 新增规则</button>
+            </div>
+            <div class="rule-item">
+                <div class="rule-info">
+                    <h4>含量测定结果超出标准范围</h4>
+                    <p>当含量测定结果超出标准上下限时，自动标记为OOS并通知质量负责人</p>
+                </div>
+                <div class="rule-meta">
+                    <span class="rule-status on">已启用</span>
+                    <div class="rule-actions">
+                        <i class="fas fa-edit edit"></i>
+                        <i class="fas fa-trash delete"></i>
+                    </div>
+                </div>
+            </div>
+            <div class="rule-item">
+                <div class="rule-info">
+                    <h4>连续3批趋势偏离（Westgard规则）</h4>
+                    <p>当同一品种同一项目连续3批数据呈单调上升或下降趋势时触发OOT预警</p>
+                </div>
+                <div class="rule-meta">
+                    <span class="rule-status on">已启用</span>
+                    <div class="rule-actions">
+                        <i class="fas fa-edit edit"></i>
+                        <i class="fas fa-trash delete"></i>
+                    </div>
+                </div>
+            </div>
+            <div class="rule-item">
+                <div class="rule-info">
+                    <h4>RSD超过预设阈值</h4>
+                    <p>当平行样相对标准偏差超过预设阈值（含量≤2.0%，有关物质≤5.0%）时触发预警</p>
+                </div>
+                <div class="rule-meta">
+                    <span class="rule-status on">已启用</span>
+                    <div class="rule-actions">
+                        <i class="fas fa-edit edit"></i>
+                        <i class="fas fa-trash delete"></i>
+                    </div>
+                </div>
+            </div>
+            <div class="rule-item">
+                <div class="rule-info">
+                    <h4>仪器校准到期提醒</h4>
+                    <p>当检验仪器校准/检定证书即将到期（提前30天）时发送提醒通知</p>
+                </div>
+                <div class="rule-meta">
+                    <span class="rule-status on">已启用</span>
+                    <div class="rule-actions">
+                        <i class="fas fa-edit edit"></i>
+                        <i class="fas fa-trash delete"></i>
+                    </div>
+                </div>
+            </div>
+            <div class="rule-item">
+                <div class="rule-info">
+                    <h4>标准物质有效期监控</h4>
+                    <p>当标准物质、对照品有效期即将到期（提前15天）时发送提醒</p>
+                </div>
+                <div class="rule-meta">
+                    <span class="rule-status off">已停用</span>
+                    <div class="rule-actions">
+                        <i class="fas fa-edit edit"></i>
+                        <i class="fas fa-trash delete"></i>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 控制图预览 -->
+        <div class="control-chart-card">
+            <h3><i class="fas fa-chart-line"></i> 控制图实时监控 - 阿莫西林胶囊含量测定</h3>
+            <svg viewBox="0 0 900 240" style="width:100%">
+                <!-- 背景 -->
+                <rect x="0" y="0" width="900" height="240" fill="#fafafa" rx="8"/>
+                
+                <!-- Y轴 -->
+                <line x1="60" y1="20" x2="60" y2="200" stroke="#e0e0e0" stroke-width="1"/>
+                <text x="45" y="25" fill="#90a4ae" font-size="10" text-anchor="end">UCL 105%</text>
+                <text x="45" y="75" fill="#90a4ae" font-size="10" text-anchor="end">+2σ 103%</text>
+                <text x="45" y="110" fill="#90a4ae" font-size="10" text-anchor="end">CL 100%</text>
+                <text x="45" y="145" fill="#90a4ae" font-size="10" text-anchor="end">-2σ 97%</text>
+                <text x="45" y="195" fill="#90a4ae" font-size="10" text-anchor="end">LCL 95%</text>
+                
+                <!-- 控制线 -->
+                <line x1="60" y1="30" x2="880" y2="30" stroke="#c62828" stroke-width="1.5" stroke-dasharray="6,3"/>
+                <text x="865" y="28" fill="#c62828" font-size="9" font-weight="600">UCL</text>
+                <line x1="60" y1="80" x2="880" y2="80" stroke="#ff9800" stroke-width="1" stroke-dasharray="4,2" opacity="0.6"/>
+                <line x1="60" y1="110" x2="880" y2="110" stroke="#1a237e" stroke-width="1.5"/>
+                <text x="865" y="108" fill="#1a237e" font-size="9" font-weight="600">CL</text>
+                <line x1="60" y1="140" x2="880" y2="140" stroke="#ff9800" stroke-width="1" stroke-dasharray="4,2" opacity="0.6"/>
+                <line x1="60" y1="190" x2="880" y2="190" stroke="#c62828" stroke-width="1.5" stroke-dasharray="6,3"/>
+                <text x="865" y="205" fill="#c62828" font-size="9" font-weight="600">LCL</text>
+                
+                <!-- 数据点与连线 -->
+                <polyline points="90,115 140,112 190,108 240,105 290,100 340,95 390,92 440,88 490,85 540,82 590,78 640,75 690,72 740,68 790,65 840,62" 
+                    fill="none" stroke="#1a237e" stroke-width="2"/>
+                
+                <!-- 正常点 -->
+                <circle cx="90" cy="115" r="4" fill="#1a237e"/>
+                <circle cx="140" cy="112" r="4" fill="#1a237e"/>
+                <circle cx="190" cy="108" r="4" fill="#1a237e"/>
+                <circle cx="240" cy="105" r="4" fill="#1a237e"/>
+                <circle cx="290" cy="100" r="4" fill="#1a237e"/>
+                <circle cx="340" cy="95" r="4" fill="#1a237e"/>
+                <circle cx="390" cy="92" r="4" fill="#1a237e"/>
+                <circle cx="440" cy="88" r="4" fill="#1a237e"/>
+                <circle cx="490" cy="85" r="4" fill="#1a237e"/>
+                <circle cx="540" cy="82" r="4" fill="#1a237e"/>
+                <circle cx="590" cy="78" r="4" fill="#1a237e"/>
+                <circle cx="640" cy="75" r="4" fill="#1a237e"/>
+                <circle cx="690" cy="72" r="4" fill="#1a237e"/>
+                <circle cx="740" cy="68" r="4" fill="#ff9800"/>
+                <circle cx="790" cy="65" r="4" fill="#ff9800"/>
+                <!-- 超出控制限的点 -->
+                <circle cx="840" cy="62" r="6" fill="#c62828" stroke="white" stroke-width="2"/>
+                <text x="840" y="52" fill="#c62828" font-size="10" text-anchor="middle" font-weight="700">OOT!</text>
+                
+                <!-- X轴标签 -->
+                <text x="90" y="220" fill="#90a4ae" font-size="9" text-anchor="middle">1</text>
+                <text x="240" y="220" fill="#90a4ae" font-size="9" text-anchor="middle">5</text>
+                <text x="390" y="220" fill="#90a4ae" font-size="9" text-anchor="middle">10</text>
+                <text x="540" y="220" fill="#90a4ae" font-size="9" text-anchor="middle">15</text>
+                <text x="690" y="220" fill="#90a4ae" font-size="9" text-anchor="middle">20</text>
+                <text x="840" y="220" fill="#c62828" font-size="9" text-anchor="middle" font-weight="600">25</text>
+                <text x="465" y="235" fill="#78909c" font-size="11" text-anchor="middle">批次序号</text>
+                
+                <!-- 图例 -->
+                <rect x="680" y="5" width="10" height="10" fill="#1a237e" rx="2"/>
+                <text x="695" y="14" fill="#78909c" font-size="10">正常</text>
+                <rect x="740" y="5" width="10" height="10" fill="#ff9800" rx="2"/>
+                <text x="755" y="14" fill="#78909c" font-size="10">警告</text>
+                <rect x="800" y="5" width="10" height="10" fill="#c62828" rx="2"/>
+                <text x="815" y="14" fill="#78909c" font-size="10">异常</text>
+            </svg>
+        </div>
+
+        <!-- 预警列表 -->
+        <div class="alert-list-card">
+            <div class="alert-list-header">
+                <h3><i class="fas fa-list"></i> 预警事件列表</h3>
+                <div class="alert-tabs">
+                    <button class="alert-tab active">全部 (23)</button>
+                    <button class="alert-tab">未处理 (8)</button>
+                    <button class="alert-tab">处理中 (10)</button>
+                    <button class="alert-tab">已关闭 (5)</button>
+                </div>
+            </div>
+            
+            <div class="alert-item">
+                <div class="alert-icon critical"><i class="fas fa-times-circle"></i></div>
+                <div class="alert-content">
+                    <h4>OOS异常 - 头孢克肟片微生物限度超标</h4>
+                    <p>批号CTX20260315的头孢克肟片微生物限度检验结果为1200cfu/g，超出标准限值（≤1000cfu/g）</p>
+                    <div class="alert-detail">
+                        <span><i class="fas fa-capsules"></i> 头孢克肟片</span>
+                        <span><i class="fas fa-vial"></i> 微生物限度</span>
+                        <span><i class="fas fa-barcode"></i> CTX20260315</span>
+                        <span style="background:#ffebee;color:#c62828"><i class="fas fa-exclamation-circle"></i> 严重</span>
+                    </div>
+                </div>
+                <div class="alert-time">2小时前</div>
+                <div class="alert-actions-right">
+                    <button class="btn-handle">处理</button>
+                    <button class="btn-ignore">忽略</button>
+                </div>
+            </div>
+            
+            <div class="alert-item">
+                <div class="alert-icon warning"><i class="fas fa-exclamation-triangle"></i></div>
+                <div class="alert-content">
+                    <h4>OOT预警 - 阿莫西林胶囊溶出度连续下降趋势</h4>
+                    <p>近5批阿莫西林胶囊溶出度呈持续下降趋势，从89.5%降至76.2%，接近标准下限（≥80%）</p>
+                    <div class="alert-detail">
+                        <span><i class="fas fa-capsules"></i> 阿莫西林胶囊</span>
+                        <span><i class="fas fa-vial"></i> 溶出度</span>
+                        <span><i class="fas fa-chart-line"></i> 连续5批下降</span>
+                        <span style="background:#fff3e0;color:#ef6c00"><i class="fas fa-exclamation-triangle"></i> 警告</span>
+                    </div>
+                </div>
+                <div class="alert-time">5小时前</div>
+                <div class="alert-actions-right">
+                    <button class="btn-handle">处理</button>
+                    <button class="btn-ignore">忽略</button>
+                </div>
+            </div>
+            
+            <div class="alert-item">
+                <div class="alert-icon warning"><i class="fas fa-exclamation-triangle"></i></div>
+                <div class="alert-content">
+                    <h4>OOT预警 - 板蓝根颗粒水分接近上限</h4>
+                    <p>批号BLG20260501的板蓝根颗粒水分测定结果为5.8%，接近标准上限（≤6.0%）</p>
+                    <div class="alert-detail">
+                        <span><i class="fas fa-capsules"></i> 板蓝根颗粒</span>
+                        <span><i class="fas fa-vial"></i> 水分</span>
+                        <span><i class="fas fa-barcode"></i> BLG20260501</span>
+                        <span style="background:#fff3e0;color:#ef6c00"><i class="fas fa-exclamation-triangle"></i> 警告</span>
+                    </div>
+                </div>
+                <div class="alert-time">1天前</div>
+                <div class="alert-actions-right">
+                    <button class="btn-handle">处理</button>
+                    <button class="btn-ignore">忽略</button>
+                </div>
+            </div>
+            
+            <div class="alert-item">
+                <div class="alert-icon info"><i class="fas fa-info-circle"></i></div>
+                <div class="alert-content">
+                    <h4>仪器校准提醒 - HPLC-001高效液相色谱仪</h4>
+                    <p>HPLC-001的校准证书将于2026-06-15到期，请提前安排校准工作</p>
+                    <div class="alert-detail">
+                        <span><i class="fas fa-microscope"></i> HPLC-001</span>
+                        <span><i class="fas fa-calendar"></i> 到期: 2026-06-15</span>
+                        <span style="background:#e3f2fd;color:#1565c0"><i class="fas fa-info-circle"></i> 提醒</span>
+                    </div>
+                </div>
+                <div class="alert-time">2天前</div>
+                <div class="alert-actions-right">
+                    <button class="btn-handle">已知晓</button>
+                </div>
+            </div>
+            
+            <div class="alert-item">
+                <div class="alert-icon critical"><i class="fas fa-times-circle"></i></div>
+                <div class="alert-content">
+                    <h4>OOS异常 - 维生素C片含量测定不合格</h4>
+                    <p>批号VC20260420的维生素C片含量测定结果为87.2%，低于标准下限（≥90.0%）</p>
+                    <div class="alert-detail">
+                        <span><i class="fas fa-capsules"></i> 维生素C片</span>
+                        <span><i class="fas fa-vial"></i> 含量测定</span>
+                        <span><i class="fas fa-barcode"></i> VC20260420</span>
+                        <span style="background:#ffebee;color:#c62828"><i class="fas fa-exclamation-circle"></i> 严重</span>
+                    </div>
+                </div>
+                <div class="alert-time">3天前</div>
+                <div class="alert-actions-right">
+                    <span style="font-size:12px;color:#2e7d32;font-weight:600"><i class="fas fa-check"></i> 已处理</span>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+</body>
+</html>

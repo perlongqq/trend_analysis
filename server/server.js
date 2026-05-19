@@ -1,0 +1,1153 @@
+import express from 'express'
+import mysql from 'mysql2/promise'
+import cors from 'cors'
+
+const app = express()
+const PORT = 3001
+
+app.use(cors())
+app.use(express.json())
+
+const pool = mysql.createPool({
+  host: '172.18.0.4',
+  user: 'root',
+  password: 'DT+com5cTxFyqVl1E4rUUQ==',
+  database: 'lab_trend',
+  port: 3306,
+  waitForConnections: true,
+  connectionLimit: 10
+})
+
+process.on('unhandledRejection', (err) => {
+  console.error('Unhandled rejection:', err.message)
+})
+
+// 登录验证
+app.post('/api/login', async (req, res) => {
+  try {
+    const { username, password } = req.body
+    const [rows] = await pool.execute(
+      'SELECT id, username, real_name, role FROM users WHERE username = ? AND password = ?',
+      [username, password]
+    )
+    if (rows.length > 0) {
+      res.json({ success: true, data: rows[0] })
+    } else {
+      res.json({ success: false, message: '用户名或密码错误' })
+    }
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 获取统计数据
+app.get('/api/stats', async (req, res) => {
+  try {
+    const [[{ drugCount }]] = await pool.execute('SELECT COUNT(*) as drugCount FROM drugs')
+    const [[{ itemCount }]] = await pool.execute("SELECT COUNT(*) as itemCount FROM test_data WHERE drug_id IS NOT NULL OR test_item_id IS NOT NULL")
+    const [[{ warnCount }]] = await pool.execute("SELECT COUNT(*) as warnCount FROM test_data WHERE status = 'warn'")
+    const [[{ failCount }]] = await pool.execute("SELECT COUNT(*) as failCount FROM test_data WHERE status = 'fail'")
+
+    res.json({
+      success: true,
+      data: {
+        drugCount,
+        itemCount,
+        warnCount,
+        failCount
+      }
+    })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 获取品种-项目检验数据列表
+app.get('/api/test-data', async (req, res) => {
+  try {
+    const { drugName, project, status } = req.query
+    
+    let sql = `
+      SELECT td.id, td.drug_id, td.test_item_id, d.name as drug_name, d.approval_number, d.spec, ti.name as test_item,
+             ti.unit, ti.lower_limit, ti.upper_limit, td.result, td.status, td.batch_number,
+             td.test_date, td.deviation, td.tester, td.instrument
+      FROM test_data td
+      JOIN drugs d ON td.drug_id = d.id
+      JOIN test_items ti ON td.test_item_id = ti.id
+      WHERE 1=1
+    `
+    const params = []
+
+    if (drugName) {
+      sql += ' AND d.name LIKE ?'
+      params.push(`%${drugName}%`)
+    }
+    if (project && project !== '全部项目') {
+      sql += ' AND ti.name = ?'
+      params.push(project)
+    }
+    if (status && status !== '全部') {
+      sql += ' AND td.status = ?'
+      params.push(status === '预警' ? 'warn' : status === '不合格' ? 'fail' : status.toLowerCase())
+    }
+
+    sql += ' ORDER BY td.test_date DESC'
+
+    const [rows] = await pool.execute(sql, params)
+
+    // 计算每个品种-项目的合格率
+    const passRateMap = {}
+    for (const row of rows) {
+      const key = `${row.drug_id}_${row.test_item_id}`
+      if (!passRateMap[key]) passRateMap[key] = { total: 0, pass: 0 }
+      passRateMap[key].total++
+      if (row.status === 'pass') passRateMap[key].pass++
+    }
+
+    const data = rows.map(row => {
+      const key = `${row.drug_id}_${row.test_item_id}`
+      const pr = passRateMap[key]
+      const progressPct = pr ? Math.round((pr.pass / pr.total) * 100) : 0
+      
+      let trendClass = 'stable'
+      let trendText = '稳定'
+      if (row.status === 'pass') { trendClass = 'up'; trendText = '上升' }
+      if (row.status === 'fail') { trendClass = 'down'; trendText = '超标' }
+
+      const isPct = row.unit === '%'
+      const fmtLim = (v) => String(v).replace(/%/g, '') + (isPct ? '%' : '')
+      const fmtRange = () => {
+        const lo = row.lower_limit, hi = row.upper_limit
+        if (lo && hi) return `${fmtLim(lo)} ~ ${fmtLim(hi)}`
+        if (lo) return `≥ ${fmtLim(lo)}`
+        if (hi) return `≤ ${fmtLim(hi)}`
+        return '应符合规定'
+      }
+      const fmtResult = (v) => {
+        if (!isPct) return v
+        const n = parseFloat(v)
+        return isNaN(n) ? v : String(parseFloat((n * 100).toFixed(10))) + '%'
+      }
+
+      return {
+        id: row.id,
+        batch_number: row.batch_number,
+        name: row.drug_name,
+        approval: row.approval_number,
+        spec: row.spec,
+        project: row.test_item,
+        testDate: row.test_date ? (() => { const d = new Date(row.test_date); return isNaN(d.getTime()) ? String(row.test_date) : `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}` })() : '',
+        range: fmtRange(),
+        result: fmtResult(row.result),
+        progressPct: Math.round(progressPct),
+        progressClass: row.status === 'pass' ? 'green' : row.status === 'warn' ? 'orange' : 'red',
+        progressColor: row.status === 'pass' ? '#2e7d32' : row.status === 'warn' ? '#ef6c00' : '#c62828',
+        trendClass,
+        trendIcon: trendClass === 'up' ? 'fas fa-arrow-up' : trendClass === 'down' ? 'fas fa-arrow-down' : 'fas fa-minus',
+        trendText,
+        statusClass: row.status === 'pass' ? 'status-pass' : row.status === 'warn' ? 'status-warn' : 'status-fail',
+        statusText: row.status === 'pass' ? '合格' : row.status === 'warn' ? '预警' : '不合格'
+      }
+    })
+
+    res.json({ success: true, data })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 数据管理 - 获取检验数据（支持品种和年份筛选）
+app.get('/api/test-data/manage', async (req, res) => {
+  try {
+    const { drugId, testItemId, year } = req.query
+    let sql = `
+      SELECT td.*, d.name as drug_name, ti.name as test_item_name,
+             ti.unit, ti.lower_limit, ti.upper_limit
+      FROM test_data td
+      LEFT JOIN drugs d ON td.drug_id = d.id
+      LEFT JOIN test_items ti ON td.test_item_id = ti.id
+      WHERE 1=1
+    `
+    const params = []
+    if (drugId) { sql += ' AND td.drug_id = ?'; params.push(drugId) }
+    if (testItemId) { sql += ' AND td.test_item_id = ?'; params.push(testItemId) }
+    if (year) { sql += ' AND YEAR(td.test_date) = ?'; params.push(year) }
+    sql += ' ORDER BY td.test_date DESC, td.id DESC LIMIT 1000'
+
+    const [rows] = await pool.execute(sql, params)
+    const fmtDate = (d) => {
+      if (!d) return ''
+      if (typeof d === 'string') return d.slice(0, 10)
+      try { const dt = new Date(d); if (isNaN(dt.getTime())) return String(d); return `${dt.getFullYear()}-${String(dt.getMonth()+1).padStart(2,'0')}-${String(dt.getDate()).padStart(2,'0')}` }
+      catch { return String(d) }
+    }
+    res.json({ success: true, data: rows.map(r => {
+      const fmtPct = (v) => {
+        if (r.unit !== '%') return v
+        const n = parseFloat(v)
+        return isNaN(n) ? v : String(parseFloat((n * 100).toFixed(10)))
+      }
+      return { ...r, test_date: fmtDate(r.test_date), result: fmtPct(r.result) }
+    }) })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 新增检验数据
+app.post('/api/test-data', async (req, res) => {
+  try {
+    const { drug_id, test_item_id, batch_number, report_number, test_date, result, tester } = req.body
+    const [r] = await pool.execute(
+      'INSERT INTO test_data (drug_id, test_item_id, batch_number, report_number, test_date, result, tester, status) VALUES (?,?,?,?,?,?,?,?)',
+      [drug_id, test_item_id, batch_number, report_number || null, test_date, result, tester || 'admin', 'pass']
+    )
+    res.json({ success: true, id: r.insertId })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 更新检验数据
+app.put('/api/test-data/:id', async (req, res) => {
+  try {
+    const { batch_number, report_number, test_date, result, tester, instrument, status } = req.body
+    await pool.execute(
+      'UPDATE test_data SET batch_number=?, report_number=?, test_date=?, result=?, tester=?, instrument=?, status=? WHERE id=?',
+      [batch_number, report_number, test_date, result, tester, instrument, status, req.params.id]
+    )
+    res.json({ success: true })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.delete('/api/test-data/:id', async (req, res) => {
+  try {
+    await pool.execute('DELETE FROM test_data WHERE id = ?', [req.params.id])
+    res.json({ success: true })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 趋势分析详情（按名称查询）
+app.get('/api/analysis', async (req, res) => {
+  try {
+    const { drugName, projectName, dateFrom, dateTo } = req.query
+
+    // 查找品种及对应的检验项目
+    const [drugs] = await pool.execute('SELECT * FROM drugs WHERE name = ? ORDER BY id DESC', [drugName])
+    if (!drugs.length) return res.json({ success: false, message: '品种不存在' })
+
+    let drug = null, item = null
+    for (const d of drugs) {
+      const [items] = await pool.execute(
+        'SELECT * FROM test_items WHERE drug_id = ? AND name = ?',
+        [d.id, projectName]
+      )
+      if (items.length) {
+        drug = d
+        item = items[0]
+        break
+      }
+    }
+    if (!drug) return res.json({ success: false, message: '品种或检验项目不存在' })
+
+    // 查询检验数据
+    let sql = `
+      SELECT td.*, ti.name as test_item, ti.unit, ti.lower_limit, ti.upper_limit
+      FROM test_data td
+      JOIN test_items ti ON td.test_item_id = ti.id
+      WHERE td.drug_id = ? AND td.test_item_id = ?
+    `
+    const params = [drug.id, item.id]
+    if (dateFrom) { sql += ' AND td.test_date >= ?'; params.push(dateFrom) }
+    if (dateTo) { sql += ' AND td.test_date <= ?'; params.push(dateTo) }
+    sql += ' ORDER BY td.test_date ASC'
+    const [rows] = await pool.execute(sql, params)
+
+    if (!rows.length) {
+      return res.json({
+        success: true,
+        data: {
+          drug: { name: drug.name, category: drug.category, type: drug.type, approval_number: drug.approval_number, spec: drug.spec, manufacturer: drug.manufacturer },
+          stats: { mean: '-', sd: '-', cv: '-', min: '-', max: '-', count: 0 },
+          history: [],
+          lowerLimit: item.lower_limit,
+          upperLimit: item.upper_limit,
+          unit: item.unit || ''
+        }
+      })
+    }
+
+    const isPct = item.unit === '%'
+    const vals = rows.map(h => parseFloat(h.result)).filter(n => !isNaN(n))
+    const sum = vals.reduce((a, b) => a + b, 0)
+    const count = vals.length
+    const mean = count ? sum / count : 0
+    const sd = count > 1 ? Math.sqrt(vals.reduce((s, v) => s + (v - mean) ** 2, 0) / (count - 1)) : 0
+    const min = count ? Math.min(...vals) : 0
+    const max = count ? Math.max(...vals) : 0
+    const cv = mean !== 0 ? (sd / mean) * 100 : 0
+
+    const fmtLim = (v) => isPct ? String(v).replace(/%/g, '') : String(v)
+    const fmtLimDisplay = (v) => isPct ? v + '%' : v
+
+    const history = rows.map(h => {
+      const val = h.result === '未检出' ? 0 : parseFloat(h.result)
+      const rawRaw = isNaN(val) ? null : val
+      const scaledRaw = isPct && rawRaw !== null ? parseFloat((rawRaw * 100).toFixed(10)) : rawRaw
+      const lo = h.lower_limit, hi = h.upper_limit
+
+      let range = ''
+      if (lo && hi) range = `${fmtLim(lo)} ~ ${fmtLim(hi)}` + (isPct ? '%' : '')
+      else if (lo) range = `≥ ${fmtLim(lo)}` + (isPct ? '%' : '')
+      else if (hi) range = `≤ ${fmtLim(hi)}` + (isPct ? '%' : '')
+      else range = '应符合规定'
+
+      let statusClass = 'green', statusText = '合格'
+      if (scaledRaw !== null) {
+        if (hi !== null && scaledRaw > parseFloat(hi)) { statusClass = 'red'; statusText = '不合格' }
+        else if (lo !== null && scaledRaw < parseFloat(lo)) { statusClass = 'red'; statusText = '不合格' }
+      } else if (h.status === 'fail') { statusClass = 'red'; statusText = '不合格' }
+      else if (h.status === 'warn') { statusClass = 'orange'; statusText = '预警' }
+
+      return {
+        id: h.id,
+        batch: h.batch_number,
+        testDate: h.test_date ? (() => { const d = new Date(h.test_date); return isNaN(d.getTime()) ? String(h.test_date) : `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}` })() : '',
+        result: isPct && scaledRaw !== null ? String(parseFloat((scaledRaw).toFixed(4))) : h.result,
+        range,
+        unit: item.unit || '',
+        rawValue: scaledRaw,
+        deviation: h.deviation || '-',
+        tester: h.tester || '',
+        statusClass,
+        statusText
+      }
+    })
+
+    // 计算控制限（OOT规则）
+    const cfg = loadConfig()
+    const ootRule = cfg.ootRule || '3sd'
+    const pctScale = isPct ? 100 : 1
+    const controlMean = mean * pctScale
+    const controlSd = sd * pctScale
+    let controlLimits = null
+    if (count > 1) {
+      if (ootRule === '3sd') {
+        controlLimits = { rule: '3sd', mean: parseFloat(controlMean.toFixed(4)), ucl3: parseFloat((controlMean + 3 * controlSd).toFixed(4)), lcl3: parseFloat((controlMean - 3 * controlSd).toFixed(4)), ucl2: null, lcl2: null }
+      } else if (ootRule === '2sd') {
+        controlLimits = { rule: '2sd', mean: parseFloat(controlMean.toFixed(4)), ucl2: parseFloat((controlMean + 2 * controlSd).toFixed(4)), lcl2: parseFloat((controlMean - 2 * controlSd).toFixed(4)), ucl3: null, lcl3: null }
+      } else if (ootRule === 'westgard') {
+        controlLimits = { rule: 'westgard', mean: parseFloat(controlMean.toFixed(4)), ucl2: parseFloat((controlMean + 2 * controlSd).toFixed(4)), lcl2: parseFloat((controlMean - 2 * controlSd).toFixed(4)), ucl3: parseFloat((controlMean + 3 * controlSd).toFixed(4)), lcl3: parseFloat((controlMean - 3 * controlSd).toFixed(4)) }
+      }
+    }
+
+    res.json({
+      success: true,
+      data: {
+        drug: { name: drug.name, category: drug.category, type: drug.type, approval_number: drug.approval_number, spec: drug.spec, manufacturer: drug.manufacturer },
+        stats: {
+          count,
+          mean: count > 1 ? parseFloat((mean * pctScale).toFixed(10)) : '-',
+          sd: count > 1 ? parseFloat((sd * pctScale).toFixed(10)) : '-',
+          cv: count > 1 ? parseFloat(cv.toFixed(10)) : '-',
+          min: count ? parseFloat((min * pctScale).toFixed(10)) : '-',
+          max: count ? parseFloat((max * pctScale).toFixed(10)) : '-'
+        },
+        history,
+        lowerLimit: item.lower_limit !== '' ? item.lower_limit : null,
+        upperLimit: item.upper_limit !== '' ? item.upper_limit : null,
+        unit: item.unit || '',
+        controlLimits
+      }
+    })
+  } catch (error) {
+    console.error('/api/analysis error:', error.message)
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 获取趋势详情
+app.get('/api/trend/:drugId/:testItemId', async (req, res) => {
+  try {
+    const { drugId, testItemId } = req.params
+
+    const [[drug]] = await pool.execute('SELECT * FROM drugs WHERE id = ?', [drugId])
+    if (!drug) return res.json({ success: false, message: '品种不存在' })
+
+    const [history] = await pool.execute(`
+      SELECT td.*, ti.name as test_item, ti.lower_limit, ti.upper_limit
+      FROM test_data td
+      JOIN test_items ti ON td.test_item_id = ti.id
+      WHERE td.drug_id = ? AND td.test_item_id = ?
+      ORDER BY td.test_date DESC
+      LIMIT 20
+    `, [drugId, testItemId])
+
+    const vals = history.map(h => parseFloat(h.result)).filter(n => !isNaN(n))
+    const stats = vals.length ? {
+      count: vals.length,
+      mean: parseFloat((vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(10)),
+      sd: vals.length > 1 ? parseFloat(Math.sqrt(vals.reduce((sum, v) => sum + (v - vals.reduce((a, b) => a + b, 0) / vals.length) ** 2, 0) / (vals.length - 1)).toFixed(10)) : 0,
+      cv: parseFloat(((vals.length > 1 ? Math.sqrt(vals.reduce((sum, v) => sum + (v - vals.reduce((a, b) => a + b, 0) / vals.length) ** 2, 0) / (vals.length - 1)) : 0) / (vals.reduce((a, b) => a + b, 0) / vals.length) * 100).toFixed(10)),
+      min: parseFloat(Math.min(...vals).toFixed(10)),
+      max: parseFloat(Math.max(...vals).toFixed(10))
+    } : { count: 0, mean: '-', sd: '-', cv: '-', min: '-', max: '-' }
+    
+    res.json({
+      success: true,
+      data: {
+        drug,
+        history: history.map(h => ({
+          id: h.id,
+          batch: h.batch_number,
+          prodDate: h.production_date ? (typeof h.production_date === 'string' ? h.production_date.slice(0, 10) : `${h.production_date.getFullYear()}-${String(h.production_date.getMonth()+1).padStart(2,'0')}-${String(h.production_date.getDate()).padStart(2,'0')}`) : null,
+          testDate: (() => { const d = h.test_date; if (!d) return ''; if (typeof d === 'string') return d.slice(0, 10); try { const dt = new Date(d); if (isNaN(dt.getTime())) return String(d); return `${dt.getFullYear()}-${String(dt.getMonth()+1).padStart(2,'0')}-${String(dt.getDate()).padStart(2,'0')}` } catch { return String(d) } })(),
+          result: h.result,
+          range: (() => {
+            const lo = h.lower_limit, hi = h.upper_limit
+            const clean = (v) => String(v).replace(/%/g, '')
+            if (lo && hi) return `${clean(lo)}% ~ ${clean(hi)}%`
+            if (lo) return `≥ ${clean(lo)}%`
+            if (hi) return `≤ ${clean(hi)}%`
+            return '-'
+	  })()
+        }))
+      }
+    })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 获取人员列表
+app.get('/api/personnel', async (req, res) => {
+  try {
+    const { department, status, keyword } = req.query
+    let sql = `
+      SELECT u.id, u.username, u.real_name as name, u.role,
+             p.department, p.position, p.phone, p.email,
+             p.entry_date, IFNULL(p.status, 1) as status
+      FROM users u
+      LEFT JOIN personnel p ON u.username = p.username
+      WHERE 1=1
+    `
+    const params = []
+    if (department) {
+      sql += ' AND p.department = ?'
+      params.push(department)
+    }
+    if (status !== undefined && status !== '') {
+      sql += ' AND IFNULL(p.status, 1) = ?'
+      params.push(Number(status))
+    }
+    if (keyword) {
+      sql += ' AND (u.real_name LIKE ? OR u.username LIKE ? OR p.department LIKE ? OR p.position LIKE ?)'
+      const kw = `%${keyword}%`
+      params.push(kw, kw, kw, kw)
+    }
+    sql += ' ORDER BY u.id'
+    const [rows] = await pool.execute(sql, params)
+    const data = rows.map(r => ({
+      id: r.id, name: r.name, username: r.username,
+      department: r.department || '', position: r.position || '',
+      phone: r.phone || '', email: r.email || '',
+      role: r.role, status: r.status,
+      entry_date: r.entry_date ? (() => { const d = new Date(r.entry_date); if (isNaN(d.getTime())) return String(r.entry_date); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}` })() : ''
+    }))
+    res.json({ success: true, data })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 获取单个人员
+app.get('/api/personnel/:id', async (req, res) => {
+  try {
+    const [rows] = await pool.execute(`
+      SELECT u.id as uid, u.username, u.real_name as name, u.role,
+             p.id as pid, p.department, p.position, p.phone, p.email,
+             p.entry_date, IFNULL(p.status, 1) as status
+      FROM users u
+      LEFT JOIN personnel p ON u.username = p.username
+      WHERE u.id = ?
+    `, [req.params.id])
+    if (rows.length) {
+      const r = rows[0]
+      res.json({ success: true, data: (() => { const f = (d) => { if (!d) return ''; if (typeof d === 'string') return d.slice(0, 10); try { const dt = new Date(d); if (isNaN(dt.getTime())) return String(d); return `${dt.getFullYear()}-${String(dt.getMonth()+1).padStart(2,'0')}-${String(dt.getDate()).padStart(2,'0')}` } catch { return String(d) } }; return { id: r.uid, name: r.name, username: r.username, department: r.department || '', position: r.position || '', phone: r.phone || '', email: r.email || '', role: r.role, status: r.status, entry_date: f(r.entry_date) } })() })
+    } else res.json({ success: false, message: '人员不存在' })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 新增人员
+app.post('/api/personnel', async (req, res) => {
+  try {
+    let { name, username, department, position, phone, email, role, status, entryDate } = req.body
+    if (entryDate === '') entryDate = null
+    const conn = await pool.getConnection()
+    await conn.execute("SET NAMES utf8mb4")
+    try {
+      const [result] = await conn.execute(
+        'INSERT INTO personnel (name, username, department, position, phone, email, role, status, entry_date) VALUES (?,?,?,?,?,?,?,?,?)',
+        [name, username, department, position, phone, email, role || '普通用户', status !== undefined ? status : 1, entryDate || null]
+      )
+      await conn.execute(
+        'INSERT INTO users (username, password, real_name, role) VALUES (?, ?, ?, ?)',
+        [username, '123456', name, role || '检验员']
+      )
+      res.json({ success: true, id: result.insertId })
+    } catch (err) {
+      await conn.rollback()
+      throw err
+    } finally {
+      conn.release()
+    }
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.code === 'ER_DUP_ENTRY' ? '用户名已存在' : error.message })
+  }
+})
+
+// 更新人员（同步更新users和personnel）
+app.put('/api/personnel/:id', async (req, res) => {
+  try {
+    let { name, username, department, position, phone, email, role, status, entryDate } = req.body
+    if (entryDate === '') entryDate = null
+    const conn = await pool.getConnection()
+    await conn.execute("SET NAMES utf8mb4")
+    try {
+      // 先获取原username判断是否变更
+      const [old] = await conn.execute('SELECT username FROM users WHERE id = ?', [req.params.id])
+      const oldUsername = old.length ? old[0].username : username
+
+      await conn.execute(
+        'UPDATE users SET username=?, real_name=?, role=? WHERE id=?',
+        [username, name, role, req.params.id]
+      )
+      // personnel表用username关联，检查是否存在再更新或插入
+      const [exist] = await conn.execute('SELECT id FROM personnel WHERE username = ?', [oldUsername])
+      if (exist.length) {
+        await conn.execute(
+          'UPDATE personnel SET name=?, username=?, department=?, position=?, phone=?, email=?, role=?, status=?, entry_date=? WHERE username=?',
+          [name, username, department, position, phone, email, role, status, entryDate, oldUsername]
+        )
+      } else {
+        await conn.execute(
+          'INSERT INTO personnel (name, username, department, position, phone, email, role, status, entry_date) VALUES (?,?,?,?,?,?,?,?,?)',
+          [name, username, department, position, phone, email, role, status, entryDate]
+        )
+      }
+      res.json({ success: true })
+    } catch (err) { throw err }
+    finally { conn.release() }
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.code === 'ER_DUP_ENTRY' ? '用户名已存在' : error.message })
+  }
+})
+
+// 删除人员（同步删除users和personnel）
+app.delete('/api/personnel/:id', async (req, res) => {
+  try {
+    const conn = await pool.getConnection()
+    try {
+      const [rows] = await conn.execute('SELECT username, real_name FROM users WHERE id = ?', [req.params.id])
+      if (rows.length) {
+        const username = rows[0].username
+        // 不允许删除admin
+        if (username === 'admin') {
+          res.json({ success: false, message: '不能删除管理员账号' })
+          return
+        }
+        await conn.execute('DELETE FROM personnel WHERE username = ?', [username])
+        await conn.execute('DELETE FROM users WHERE id = ?', [req.params.id])
+      }
+      res.json({ success: true })
+    } catch (err) { throw err }
+    finally { conn.release() }
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 获取部门列表
+app.get('/api/personnel-departments', async (req, res) => {
+  try {
+    const [rows] = await pool.execute('SELECT DISTINCT department FROM personnel WHERE department IS NOT NULL AND department != \'\' ORDER BY department')
+    res.json({ success: true, data: rows.map(r => r.department) })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 修改密码
+app.put('/api/user/password', async (req, res) => {
+  try {
+    const { username, oldPassword, newPassword } = req.body
+    const [rows] = await pool.execute('SELECT id FROM users WHERE username = ? AND password = ?', [username, oldPassword])
+    if (!rows.length) return res.json({ success: false, message: '原密码错误' })
+    await pool.execute('UPDATE users SET password = ? WHERE username = ?', [newPassword, username])
+    res.json({ success: true })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 获取当前用户信息
+app.get('/api/user/me', async (req, res) => {
+  try {
+    const { username } = req.query
+    const [rows] = await pool.execute('SELECT id, username, real_name, role FROM users WHERE username = ?', [username])
+    if (rows.length) res.json({ success: true, data: rows[0] })
+    else res.json({ success: false })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 重置密码（管理员操作）
+app.put('/api/user/reset-password/:id', async (req, res) => {
+  try {
+    await pool.execute("UPDATE users SET password = '123456' WHERE id = ?", [req.params.id])
+    res.json({ success: true })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// === Drugs API (品种管理) ===
+
+app.get('/api/drugs', async (req, res) => {
+  try {
+    const { keyword, category } = req.query
+    let sql = 'SELECT * FROM drugs WHERE 1=1'
+    const params = []
+    if (keyword) {
+      sql += ' AND (name LIKE ? OR approval_number LIKE ?)'
+      params.push(`%${keyword}%`, `%${keyword}%`)
+    }
+    if (category) {
+      sql += ' AND category = ?'
+      params.push(category)
+    }
+    sql += ' ORDER BY id DESC'
+    const [rows] = await pool.execute(sql, params)
+    res.json({ success: true, data: rows })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.post('/api/drugs', async (req, res) => {
+  try {
+    const { name, category, type, approvalNumber, spec, manufacturer } = req.body
+    const [result] = await pool.execute(
+      'INSERT INTO drugs (name, category, type, approval_number, spec, manufacturer) VALUES (?,?,?,?,?,?)',
+      [name, category, type, approvalNumber, spec, manufacturer]
+    )
+    res.json({ success: true, id: result.insertId })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// === Test Items API (检验项目管理) ===
+
+app.get('/api/test-items', async (req, res) => {
+  try {
+    const { drugId, drugName } = req.query
+    let sql = 'SELECT ti.*, d.name as drug_name FROM test_items ti LEFT JOIN drugs d ON ti.drug_id = d.id'
+    const params = []
+    if (drugId) {
+      sql += ' WHERE ti.drug_id = ?'
+      params.push(drugId)
+    } else if (drugName) {
+      sql += ' WHERE d.name = ? OR ti.drug_id IS NULL'
+      params.push(drugName)
+    }
+    sql += ' ORDER BY ti.id ASC'
+    const [rows] = await pool.execute(sql, params)
+    res.json({ success: true, data: rows })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.post('/api/test-items', async (req, res) => {
+  try {
+    const { name, drugId, unit, lowerLimit, upperLimit } = req.body
+    const [r] = await pool.execute('INSERT INTO test_items (name, drug_id, unit, lower_limit, upper_limit) VALUES (?,?,?,?,?)',
+      [name, drugId || null, unit, lowerLimit, upperLimit])
+    res.json({ success: true, id: r.insertId })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.put('/api/test-items/:id', async (req, res) => {
+  try {
+    const { name, drugId, unit, lowerLimit, upperLimit } = req.body
+    await pool.execute('UPDATE test_items SET name=?, drug_id=?, unit=?, lower_limit=?, upper_limit=? WHERE id=?',
+      [name, drugId || null, unit, lowerLimit, upperLimit, req.params.id])
+    res.json({ success: true })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.delete('/api/test-items/:id', async (req, res) => {
+  try {
+    await pool.execute('DELETE FROM test_data WHERE test_item_id = ?', [req.params.id])
+    await pool.execute('DELETE FROM test_items WHERE id = ?', [req.params.id])
+    res.json({ success: true })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// === Reports API (检验报告) ===
+
+import path from 'path'
+import { fileURLToPath } from 'url'
+import fs from 'fs'
+import multer from 'multer'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const uploadDir = path.join(__dirname, '../uploads/reports')
+if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true })
+
+app.use('/uploads', express.static(path.join(__dirname, '../uploads')))
+
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => cb(null, uploadDir),
+  filename: (req, file, cb) => cb(null, Date.now() + '-' + file.originalname)
+})
+const upload = multer({ storage, fileFilter: (req, file, cb) => {
+  if (file.mimetype === 'application/pdf') cb(null, true)
+  else cb(new Error('仅支持PDF文件'))
+}})
+
+app.post('/api/reports/upload', upload.single('file'), async (req, res) => {
+  try {
+    const { drugId, batch } = req.body
+
+    // 获取品种名称
+    const [drugRows] = await pool.execute('SELECT name FROM drugs WHERE id = ?', [drugId])
+    const drugName = drugRows.length ? drugRows[0].name : '未知品种'
+
+    // 生成文件名：品种名称_批号.pdf
+    const ext = path.extname(req.file.originalname) || '.pdf'
+    const safeName = drugName.replace(/[\\/:*?"<>|]/g, '_')
+    const newFilename = batch ? `${safeName}_${batch}${ext}` : `${safeName}${ext}`
+
+    // 重命名文件
+    const oldPath = path.join(uploadDir, req.file.filename)
+    const newPath = path.join(uploadDir, newFilename)
+    if (fs.existsSync(newPath)) fs.unlinkSync(newPath)
+    fs.renameSync(oldPath, newPath)
+
+    await pool.execute(
+      'INSERT INTO reports (drug_id, batch_number, filename, original_name, file_size) VALUES (?,?,?,?,?)',
+      [drugId || null, batch || null, newFilename, req.file.originalname, req.file.size]
+    )
+    res.json({ success: true })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.get('/api/reports', async (req, res) => {
+  try {
+    const [rows] = await pool.execute(`
+      SELECT r.*, d.name as drug_name
+      FROM reports r
+      LEFT JOIN drugs d ON r.drug_id = d.id
+      ORDER BY r.created_at DESC
+    `)
+    res.json({ success: true, data: rows.map(r => ({
+      ...r,
+      display_name: r.batch_number ? `${r.drug_name || ''}_${r.batch_number}.pdf` : r.filename
+    })) })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.delete('/api/reports/:id', async (req, res) => {
+  try {
+    const [rows] = await pool.execute('SELECT filename FROM reports WHERE id = ?', [req.params.id])
+    if (rows.length) {
+      const filepath = path.join(uploadDir, rows[0].filename)
+      if (fs.existsSync(filepath)) fs.unlinkSync(filepath)
+      await pool.execute('DELETE FROM reports WHERE id = ?', [req.params.id])
+    }
+    res.json({ success: true })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.put('/api/drugs/:id', async (req, res) => {
+  try {
+    const { name, category, type, approvalNumber, spec, manufacturer } = req.body
+    await pool.execute(
+      'UPDATE drugs SET name=?, category=?, type=?, approval_number=?, spec=?, manufacturer=? WHERE id=?',
+      [name, category, type, approvalNumber, spec, manufacturer, req.params.id]
+    )
+    res.json({ success: true })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.delete('/api/drugs/:id', async (req, res) => {
+  try {
+    const conn = await pool.getConnection()
+    try {
+      await conn.execute('DELETE FROM test_data WHERE drug_id = ?', [req.params.id])
+      await conn.execute('DELETE FROM drugs WHERE id = ?', [req.params.id])
+      res.json({ success: true })
+    } catch (err) { throw err }
+    finally { conn.release() }
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.get('/api/drug-categories', async (req, res) => {
+  try {
+    const [rows] = await pool.execute('SELECT * FROM categories ORDER BY id ASC')
+    res.json({ success: true, data: rows })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// Categories CRUD
+
+app.post('/api/drug-categories', async (req, res) => {
+  try {
+    const { name } = req.body
+    if (!name || !name.trim()) return res.json({ success: false, message: '分类名称不能为空' })
+    const [r] = await pool.execute('INSERT INTO categories (name) VALUES (?)', [name.trim()])
+    res.json({ success: true, id: r.insertId })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.code === 'ER_DUP_ENTRY' ? '分类名称已存在' : error.message })
+  }
+})
+
+app.put('/api/drug-categories/:id', async (req, res) => {
+  try {
+    const { name } = req.body
+    if (!name || !name.trim()) return res.json({ success: false, message: '分类名称不能为空' })
+    const [oldCat] = await pool.execute('SELECT name FROM categories WHERE id = ?', [req.params.id])
+    const oldName = oldCat.length ? oldCat[0].name : null
+    await pool.execute('UPDATE categories SET name = ? WHERE id = ?', [name.trim(), req.params.id])
+    // 同步更新 drugs 表中的分类名称
+    if (oldName) {
+      await pool.execute('UPDATE drugs SET category = ? WHERE category = ?', [name.trim(), oldName])
+    }
+    res.json({ success: true })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.code === 'ER_DUP_ENTRY' ? '分类名称已存在' : error.message })
+  }
+})
+
+app.delete('/api/drug-categories/:id', async (req, res) => {
+  try {
+    const [oldCat] = await pool.execute('SELECT name FROM categories WHERE id = ?', [req.params.id])
+    await pool.execute('DELETE FROM categories WHERE id = ?', [req.params.id])
+    // 同步清除 drugs 表中的该分类
+    if (oldCat.length) {
+      await pool.execute('UPDATE drugs SET category = NULL WHERE category = ?', [oldCat[0].name])
+    }
+    res.json({ success: true })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.get('/api/drug-names', async (req, res) => {
+  try {
+    const [rows] = await pool.execute('SELECT DISTINCT name FROM drugs ORDER BY name')
+    res.json({ success: true, data: rows.map(r => r.name) })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// === Data Import API ===
+
+import XLSX from 'xlsx'
+
+const dataUpload = multer({ dest: path.join(__dirname, '../uploads/data') })
+
+app.post('/api/data/import', dataUpload.single('file'), async (req, res) => {
+  try {
+    const wb = XLSX.readFile(req.file.path)
+    const ws = wb.Sheets[wb.SheetNames[0]]
+    const rows = XLSX.utils.sheet_to_json(ws, { header: 1 })
+    if (rows.length < 2) return res.json({ success: false, message: '文件数据不足' })
+    const headers = rows[0]
+    const itemNames = headers.slice(3).filter(h => h)
+    if (!itemNames.length) return res.json({ success: false, message: '未找到检验项目列' })
+    let importCount = 0
+    const conn = await pool.getConnection()
+    try {
+      const itemMap = {}
+      const drugId = req.body.drugId || null
+      for (const name of itemNames) {
+        let [existing] = await conn.execute('SELECT id FROM test_items WHERE name = ? AND drug_id IS NULL', [name])
+        if (!existing.length && drugId) {
+          let [r] = await conn.execute('SELECT id FROM test_items WHERE name = ? AND drug_id = ?', [name, drugId])
+          existing = r
+        }
+        if (existing.length) {
+          itemMap[name] = existing[0].id
+        } else {
+          const [r] = await conn.execute('INSERT INTO test_items (name, drug_id) VALUES (?, ?)', [name, drugId])
+          itemMap[name] = r.insertId
+        }
+      }
+      for (let i = 1; i < rows.length; i++) {
+        const row = rows[i]
+        if (!row || !row[0]) continue
+        const batch = String(row[0]).trim()
+        let reportDate = row[2]
+        if (reportDate) {
+          if (typeof reportDate === 'number') {
+            // Excel serial date number → convert to date string
+            const d = new Date((reportDate - 25569) * 86400 * 1000)
+            reportDate = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`
+          } else {
+            reportDate = String(reportDate).trim().replace(/(\d{4})(\d{2})(\d{2})/, '$1-$2-$3')
+          }
+         } else { reportDate = null }
+        const reportNo = row[1] ? String(row[1]).trim() : null
+        for (let j = 0; j < itemNames.length; j++) {
+          const result = row[j + 3]
+          if (result === undefined || result === null || result === '') continue
+          const resultStr = typeof result === 'number' ? String(parseFloat(result.toFixed(10))) : String(result).trim()
+          await conn.execute(
+            'INSERT INTO test_data (drug_id, test_item_id, batch_number, report_number, test_date, result, tester, status) VALUES (?, ?, ?, ?, ?, ?, ?, \'pass\')',
+            [drugId, itemMap[itemNames[j]], batch, reportNo, reportDate, resultStr, 'admin']
+          )
+          importCount++
+        }
+      }
+      await conn.execute('INSERT INTO data_imports (filename, total_rows, batch_count) VALUES (?,?,?)', [req.file.originalname, importCount, rows.length - 1])
+      res.json({ success: true, message: `成功导入 ${importCount} 条数据（${rows.length - 1} 批次）` })
+    } catch (err) { throw err }
+    finally { conn.release(); try { fs.unlinkSync(req.file.path) } catch {} }
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+const CONFIG_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'config.json')
+
+function loadConfig() {
+  try {
+    if (fs.existsSync(CONFIG_PATH)) {
+      return JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'))
+    }
+  } catch {}
+  return {}
+}
+
+function saveConfig(data) {
+  const cfg = loadConfig()
+  Object.assign(cfg, data)
+  fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), 'utf-8')
+}
+
+app.get('/api/settings', (req, res) => {
+  res.json({ success: true, data: loadConfig() })
+})
+
+app.put('/api/settings', (req, res) => {
+  try {
+    saveConfig(req.body)
+    res.json({ success: true })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.get('/api/db-version', async (req, res) => {
+  try {
+    const [[row]] = await pool.execute('SELECT VERSION() as version')
+    res.json({ success: true, data: row.version })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.post('/api/init-database', async (req, res) => {
+  try {
+    const sqls = [
+      `CREATE TABLE IF NOT EXISTS users (
+        id int NOT NULL AUTO_INCREMENT,
+        username varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
+        password varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+        real_name varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        role varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT '普通用户',
+        created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (id),
+        UNIQUE KEY username (username)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS drugs (
+        id int NOT NULL AUTO_INCREMENT,
+        name varchar(100) COLLATE utf8mb4_unicode_ci NOT NULL,
+        category varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        type varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        approval_number varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        spec varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        manufacturer varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        PRIMARY KEY (id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS test_items (
+        id int NOT NULL AUTO_INCREMENT,
+        name varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
+        drug_id int DEFAULT NULL,
+        unit varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        lower_limit varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        upper_limit varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        PRIMARY KEY (id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS test_data (
+        id int NOT NULL AUTO_INCREMENT,
+        drug_id int DEFAULT NULL,
+        test_item_id int DEFAULT NULL,
+        batch_number varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        report_number varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        production_date date DEFAULT NULL,
+        test_date date DEFAULT NULL,
+        result text COLLATE utf8mb4_unicode_ci,
+        deviation varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        tester varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        instrument varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        status varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT 'pending',
+        PRIMARY KEY (id),
+        KEY drug_id (drug_id),
+        KEY test_item_id (test_item_id),
+        CONSTRAINT test_data_ibfk_1 FOREIGN KEY (drug_id) REFERENCES drugs (id),
+        CONSTRAINT test_data_ibfk_2 FOREIGN KEY (test_item_id) REFERENCES test_items (id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS personnel (
+        id int NOT NULL AUTO_INCREMENT,
+        name varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
+        username varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
+        department varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        position varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        phone varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        email varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        role varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT '普通用户',
+        status tinyint DEFAULT '1',
+        entry_date date DEFAULT NULL,
+        created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (id),
+        UNIQUE KEY username (username)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS reports (
+        id int NOT NULL AUTO_INCREMENT,
+        drug_id int DEFAULT NULL,
+        test_item_id int DEFAULT NULL,
+        batch_number varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        filename varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+        original_name varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        file_size int DEFAULT '0',
+        created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS categories (
+        id int NOT NULL AUTO_INCREMENT,
+        name varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
+        created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (id),
+        UNIQUE KEY name (name)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS data_imports (
+        id int NOT NULL AUTO_INCREMENT,
+        filename varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+        total_rows int DEFAULT '0',
+        batch_count int DEFAULT '0',
+        created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS alert_rules (
+        id int NOT NULL AUTO_INCREMENT,
+        name varchar(100) COLLATE utf8mb4_unicode_ci NOT NULL,
+        description text COLLATE utf8mb4_unicode_ci,
+        enabled tinyint DEFAULT '1',
+        PRIMARY KEY (id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS alert_events (
+        id int NOT NULL AUTO_INCREMENT,
+        rule_id int DEFAULT NULL,
+        title varchar(200) COLLATE utf8mb4_unicode_ci NOT NULL,
+        description text COLLATE utf8mb4_unicode_ci,
+        alert_type varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        status varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT 'pending',
+        PRIMARY KEY (id),
+        KEY rule_id (rule_id),
+        CONSTRAINT alert_events_ibfk_1 FOREIGN KEY (rule_id) REFERENCES alert_rules (id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
+    ]
+
+    for (const sql of sqls) {
+      await pool.execute(sql)
+    }
+
+    // 插入默认数据
+    const [[{cnt}]] = await pool.execute('SELECT COUNT(*) as cnt FROM users')
+    if (cnt === 0) {
+      await pool.execute("INSERT INTO users (username, password, real_name, role) VALUES ('admin', 'admin123', '系统管理员', '管理员')")
+      await pool.execute("INSERT INTO personnel (name, username, department, position, role, status) VALUES ('系统管理员', 'admin', '管理部', '系统管理员', '管理员', 1)")
+    }
+
+    const [[{cc}]] = await pool.execute('SELECT COUNT(*) as cc FROM categories')
+    if (cc === 0) {
+      await pool.execute("INSERT INTO categories (name) VALUES ('化学药品'),('中药'),('原料'),('辅料'),('中药材'),('中药饮片')")
+    }
+
+    const [[{rc}]] = await pool.execute('SELECT COUNT(*) as rc FROM alert_rules')
+    if (rc === 0) {
+      await pool.execute(`INSERT INTO alert_rules (name, description, enabled) VALUES
+        ('含量测定结果超出标准范围', '当含量测定结果超出标准上下限时，自动标记为OOS并通知质量负责人', 1),
+        ('连续3批趋势偏离（Westgard规则）', '当同一品种同一项目连续3批数据呈单调上升或下降趋势时触发OOT预警', 1),
+        ('RSD超过预设阈值', '当平行样相对标准偏差超过预设阈值时触发预警', 1),
+        ('仪器校准到期提醒', '当检验仪器校准/检定证书即将到期时发送提醒通知', 1),
+        ('标准物质有效期监控', '当标准物质、对照品有效期即将到期时发送提醒', 0)`)
+    }
+
+    res.json({ success: true, message: '数据库初始化完成' })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.listen(PORT, () => {
+  console.log(`Server running on port ${PORT}`)
+})
+
+app.get('/api/data/imports', async (req, res) => {
+  try {
+    const [rows] = await pool.execute('SELECT * FROM data_imports ORDER BY created_at DESC')
+    res.json({ success: true, data: rows })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
