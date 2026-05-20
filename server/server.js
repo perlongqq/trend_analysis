@@ -9,7 +9,7 @@ app.use(cors())
 app.use(express.json())
 
 const pool = mysql.createPool({
-  host: '172.18.0.4',
+  host: '172.18.0.3',
   user: 'root',
   password: 'DT+com5cTxFyqVl1E4rUUQ==',
   database: 'lab_trend',
@@ -47,6 +47,7 @@ app.get('/api/stats', async (req, res) => {
     const [[{ itemCount }]] = await pool.execute("SELECT COUNT(*) as itemCount FROM test_data WHERE drug_id IS NOT NULL OR test_item_id IS NOT NULL")
     const [[{ warnCount }]] = await pool.execute("SELECT COUNT(*) as warnCount FROM test_data WHERE status = 'warn'")
     const [[{ failCount }]] = await pool.execute("SELECT COUNT(*) as failCount FROM test_data WHERE status = 'fail'")
+    const [[{ ootCount }]] = await pool.execute('SELECT COUNT(*) as ootCount FROM test_data WHERE oot = 1')
 
     res.json({
       success: true,
@@ -54,7 +55,8 @@ app.get('/api/stats', async (req, res) => {
         drugCount,
         itemCount,
         warnCount,
-        failCount
+        failCount,
+        ootCount
       }
     })
   } catch (error) {
@@ -70,7 +72,7 @@ app.get('/api/test-data', async (req, res) => {
     let sql = `
       SELECT td.id, td.drug_id, td.test_item_id, d.name as drug_name, d.approval_number, d.spec, ti.name as test_item,
              ti.unit, ti.lower_limit, ti.upper_limit, td.result, td.status, td.batch_number,
-             td.test_date, td.deviation, td.tester, td.instrument
+             td.test_date, td.deviation, td.tester, td.instrument, td.oot
       FROM test_data td
       JOIN drugs d ON td.drug_id = d.id
       JOIN test_items ti ON td.test_item_id = ti.id
@@ -87,8 +89,12 @@ app.get('/api/test-data', async (req, res) => {
       params.push(project)
     }
     if (status && status !== '全部') {
-      sql += ' AND td.status = ?'
-      params.push(status === '预警' ? 'warn' : status === '不合格' ? 'fail' : status.toLowerCase())
+      if (status === 'OOT') {
+        sql += ' AND td.oot = 1'
+      } else {
+        sql += ' AND td.status = ?'
+        params.push(status === '预警' ? 'warn' : status === '不合格' ? 'fail' : status.toLowerCase())
+      }
     }
 
     sql += ' ORDER BY td.test_date DESC'
@@ -139,6 +145,7 @@ app.get('/api/test-data', async (req, res) => {
         testDate: row.test_date ? (() => { const d = new Date(row.test_date); return isNaN(d.getTime()) ? String(row.test_date) : `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}` })() : '',
         range: fmtRange(),
         result: fmtResult(row.result),
+        oot: !!row.oot,
         progressPct: Math.round(progressPct),
         progressClass: row.status === 'pass' ? 'green' : row.status === 'warn' ? 'orange' : 'red',
         progressColor: row.status === 'pass' ? '#2e7d32' : row.status === 'warn' ? '#ef6c00' : '#c62828',
@@ -211,10 +218,10 @@ app.post('/api/test-data', async (req, res) => {
 // 更新检验数据
 app.put('/api/test-data/:id', async (req, res) => {
   try {
-    const { batch_number, report_number, test_date, result, tester, instrument, status } = req.body
+    const { batch_number, report_number, test_date, result, tester, instrument, status, oot } = req.body
     await pool.execute(
-      'UPDATE test_data SET batch_number=?, report_number=?, test_date=?, result=?, tester=?, instrument=?, status=? WHERE id=?',
-      [batch_number, report_number, test_date, result, tester, instrument, status, req.params.id]
+      'UPDATE test_data SET batch_number=?, report_number=?, test_date=?, result=?, tester=?, instrument=?, status=?, oot=? WHERE id=?',
+      [batch_number, report_number, test_date, result, tester, instrument, status, oot ?? 0, req.params.id]
     )
     res.json({ success: true })
   } catch (error) {
@@ -344,6 +351,33 @@ app.get('/api/analysis', async (req, res) => {
         controlLimits = { rule: 'westgard', mean: parseFloat(controlMean.toFixed(4)), ucl2: parseFloat((controlMean + 2 * controlSd).toFixed(4)), lcl2: parseFloat((controlMean - 2 * controlSd).toFixed(4)), ucl3: parseFloat((controlMean + 3 * controlSd).toFixed(4)), lcl3: parseFloat((controlMean - 3 * controlSd).toFixed(4)) }
       }
     }
+
+    // OOT标记（考虑规格限方向：只有上限时不考虑LCL，只有下限时不考虑UCL）
+    const hasUpper = item.upper_limit !== '' && item.upper_limit !== null
+    const hasLower = item.lower_limit !== '' && item.lower_limit !== null
+    const onlyUpper = hasUpper && !hasLower
+    const onlyLower = hasLower && !hasUpper
+    history.forEach(h => {
+      if (h.rawValue !== null && controlLimits) {
+        let oot = false
+        if (ootRule === '3sd' && controlLimits.ucl3 !== null) {
+          const chkUcl = !onlyLower && h.rawValue > controlLimits.ucl3
+          const chkLcl = !onlyUpper && h.rawValue < controlLimits.lcl3
+          oot = chkUcl || chkLcl
+        } else if (ootRule === '2sd' && controlLimits.ucl2 !== null) {
+          const chkUcl = !onlyLower && h.rawValue > controlLimits.ucl2
+          const chkLcl = !onlyUpper && h.rawValue < controlLimits.lcl2
+          oot = chkUcl || chkLcl
+        } else if (ootRule === 'westgard' && controlLimits.ucl3 !== null) {
+          const chkUcl = !onlyLower && h.rawValue > controlLimits.ucl3
+          const chkLcl = !onlyUpper && h.rawValue < controlLimits.lcl3
+          oot = chkUcl || chkLcl
+        }
+        h.oot = oot
+      } else {
+        h.oot = false
+      }
+    })
 
     res.json({
       success: true,
@@ -1034,6 +1068,7 @@ app.post('/api/init-database', async (req, res) => {
         tester varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
         instrument varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
         status varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT 'pending',
+        oot tinyint(1) DEFAULT 0,
         PRIMARY KEY (id),
         KEY drug_id (drug_id),
         KEY test_item_id (test_item_id),
@@ -1111,6 +1146,9 @@ app.post('/api/init-database', async (req, res) => {
       await pool.execute(sql)
     }
 
+    // 为已有数据库添加 oot 列
+    try { await pool.execute('ALTER TABLE test_data ADD COLUMN oot tinyint(1) DEFAULT 0') } catch (e) { /* 列可能已存在 */ }
+
     // 插入默认数据
     const [[{cnt}]] = await pool.execute('SELECT COUNT(*) as cnt FROM users')
     if (cnt === 0) {
@@ -1134,6 +1172,86 @@ app.post('/api/init-database', async (req, res) => {
     }
 
     res.json({ success: true, message: '数据库初始化完成' })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.post('/api/test-data/validate', async (req, res) => {
+  try {
+    const { drugId, testItemId, year } = req.body || {}
+    let sql = `
+      SELECT td.id, td.drug_id, td.test_item_id, td.result,
+             ti.lower_limit, ti.upper_limit, ti.unit
+      FROM test_data td
+      JOIN test_items ti ON td.test_item_id = ti.id
+      WHERE 1=1
+    `
+    const params = []
+    if (drugId) { sql += ' AND td.drug_id = ?'; params.push(drugId) }
+    if (testItemId) { sql += ' AND td.test_item_id = ?'; params.push(testItemId) }
+    if (year) { sql += ' AND YEAR(td.test_date) = ?'; params.push(year) }
+    const [rows] = await pool.execute(sql, params)
+
+    // 1. 规格限校验（status：合格/不合格）
+    let passCount = 0, failCount = 0
+    for (const row of rows) {
+      const rawVal = parseFloat(row.result)
+      if (isNaN(rawVal)) continue
+      const val = row.unit === '%' ? rawVal * 100 : rawVal
+      const lo = row.lower_limit !== '' && row.lower_limit !== null ? parseFloat(row.lower_limit) : null
+      const hi = row.upper_limit !== '' && row.upper_limit !== null ? parseFloat(row.upper_limit) : null
+      let status = 'pass'
+      if (lo !== null && val < lo) status = 'fail'
+      else if (hi !== null && val > hi) status = 'fail'
+      await pool.execute('UPDATE test_data SET status = ? WHERE id = ?', [status, row.id])
+      if (status === 'pass') { passCount++ } else { failCount++ }
+    }
+
+    // 2. OOT校验（按品种+项目分组，基于控制限判定）
+    const cfg = loadConfig()
+    const ootRule = cfg.ootRule || '3sd'
+    const groups = {}
+    for (const row of rows) {
+      const key = row.drug_id + '|' + row.test_item_id
+      if (!groups[key]) groups[key] = []
+      groups[key].push(row)
+    }
+    let ootCount = 0
+    for (const key of Object.keys(groups)) {
+      const group = groups[key]
+      const hasUpper = group[0].upper_limit !== '' && group[0].upper_limit !== null
+      const hasLower = group[0].lower_limit !== '' && group[0].lower_limit !== null
+      const onlyUpper = hasUpper && !hasLower
+      const onlyLower = hasLower && !hasUpper
+      const vals = group.map(r => {
+        if (r.result === '未检出') return null
+        const n = parseFloat(r.result)
+        return isNaN(n) ? null : (r.unit === '%' ? n * 100 : n)
+      }).filter(v => v !== null)
+      if (vals.length < 2) continue
+      const sum = vals.reduce((a, b) => a + b, 0)
+      const mean = sum / vals.length
+      const sd = Math.sqrt(vals.reduce((s, v) => s + (v - mean) ** 2, 0) / (vals.length - 1))
+      let ucl, lcl
+      if (ootRule === '3sd') { ucl = mean + 3 * sd; lcl = mean - 3 * sd }
+      else if (ootRule === '2sd') { ucl = mean + 2 * sd; lcl = mean - 2 * sd }
+      else if (ootRule === 'westgard') { ucl = mean + 3 * sd; lcl = mean - 3 * sd }
+      else continue
+      for (const row of group) {
+        const raw = row.result === '未检出' ? '0' : row.result
+        const n = parseFloat(raw)
+        if (isNaN(n)) continue
+        const v = row.unit === '%' ? n * 100 : n
+        const chkUcl = !onlyLower && v > ucl
+        const chkLcl = !onlyUpper && v < lcl
+        const isOot = chkUcl || chkLcl
+        if (isOot) ootCount++
+        await pool.execute('UPDATE test_data SET oot = ? WHERE id = ?', [isOot ? 1 : 0, row.id])
+      }
+    }
+
+    res.json({ success: true, message: `校验完成：合格 ${passCount} 条，不合格 ${failCount} 条，OOT ${ootCount} 条` })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
   }

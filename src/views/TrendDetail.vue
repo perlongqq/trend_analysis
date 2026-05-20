@@ -67,12 +67,17 @@
             <circle v-if="chartData.length" :cx="chartData[chartData.length - 1].x" :cy="chartData[chartData.length - 1].y" r="6" fill="#ff5722" stroke="white" stroke-width="2">
               <title>{{ chartData[chartData.length - 1].batch }} - {{ chartData[chartData.length - 1].result }}</title>
             </circle>
+            <!-- OOT数据点 -->
+            <circle v-for="(pt, i) in chartData.filter(p => p.oot)" :key="'oot'+i" :cx="pt.x" :cy="pt.y" r="7" fill="none" stroke="#e53935" stroke-width="2.5">
+              <title>{{ pt.batch }} - {{ pt.result }} (OOT)</title>
+            </circle>
             <!-- X轴标签 -->
             <text v-for="(pt, i) in chartLabelX" :key="'x'+i" :x="pt.x" y="290" fill="#90a4ae" font-size="9" text-anchor="middle">{{ pt.label }}</text>
             <!-- 图例 -->
             <rect x="60" y="5" width="10" height="10" fill="#1a237e" rx="2"/><text x="75" y="14" fill="#78909c" font-size="10">实测值</text>
             <line x1="130" y1="10" x2="150" y2="10" stroke="#e53935" stroke-width="2" stroke-dasharray="4,2"/><text x="155" y="14" fill="#78909c" font-size="10">标准限值</text>
             <line v-if="controlLimits" x1="220" y1="10" x2="240" y2="10" stroke="#ff9800" stroke-width="2" stroke-dasharray="8,4"/><text v-if="controlLimits" x="245" y="14" fill="#78909c" font-size="10">控制限</text>
+            <circle cx="325" cy="10" r="4" fill="none" stroke="#e53935" stroke-width="2"/><text x="335" y="14" fill="#78909c" font-size="10">OOT</text>
           </svg>
         </div>
         <div class="no-chart" v-else-if="hasLimits && chartData.length <= 1">
@@ -93,15 +98,16 @@
             <button class="btn btn-outline" style="padding:7px 14px;font-size:12px" @click="exportData"><i class="fas fa-download"></i> 导出</button>
           </div>
           <table>
-            <thead><tr><th>序号</th><th>批号</th><th>报告日期</th><th>检验结果</th><th>标准范围</th><th>偏差</th><th>数据上传者</th><th>状态</th></tr></thead>
+            <thead><tr><th>序号</th><th>批号</th><th>报告日期</th><th>检验结果</th><th>标准范围</th><th>偏差</th><th>数据上传者</th><th>状态</th><th>OOT</th></tr></thead>
             <tbody>
               <tr v-for="(row, idx) in historyData" :key="row.id">
                 <td>{{ idx + 1 }}</td><td>{{ row.batch }}</td><td>{{ row.testDate }}</td>
                 <td><strong :style="row.statusClass === 'red' ? 'color:#c62828' : row.statusClass === 'orange' ? 'color:#ef6c00' : ''">{{ row.result }}<span v-if="row.unit" style="font-weight:400;color:#90a4ae;margin-left:2px">{{ row.unit }}</span></strong></td>
                 <td>{{ row.range }}</td><td>{{ row.deviation || '-' }}</td><td>{{ row.tester }}</td>
                 <td><span class="status-dot" :class="row.statusClass"></span>{{ row.statusText }}</td>
+                <td><span v-if="row.oot" class="oot-badge">OOT</span><span v-else class="oot-none">-</span></td>
               </tr>
-              <tr v-if="historyData.length === 0"><td colspan="8" style="text-align:center;padding:40px;color:#90a4ae">暂无数据</td></tr>
+              <tr v-if="historyData.length === 0"><td colspan="9" style="text-align:center;padding:40px;color:#90a4ae">暂无数据</td></tr>
             </tbody>
           </table>
         </div>
@@ -153,7 +159,7 @@ const chartData = computed(() => {
     if (h.rawValue === null) continue
     const x = margin + (i / Math.max(historyData.value.length - 1, 1)) * (chartW - margin * 2)
     const y = yVal(h.rawValue)
-    pts.push({ x, y, rawValue: h.rawValue, batch: h.batch, result: h.result })
+    pts.push({ x, y, rawValue: h.rawValue, batch: h.batch, result: h.result, oot: h.oot })
   }
   return pts
 })
@@ -211,6 +217,8 @@ const statBoxes = computed(() => {
     } else if (controlLimits.value.lcl2 !== null) {
       boxes.push({ label: 'LCL (-2σ)', value: fmt(controlLimits.value.lcl2) + u, icon: 'fas fa-arrow-down', color: '#ffb74d', detail: '下控制限' })
     }
+    const ootCount = historyData.value.filter(h => h.oot).length
+    boxes.push({ label: 'OOT 数量', value: `${ootCount}点`, icon: 'fas fa-exclamation-triangle', color: ootCount > 0 ? '#e53935' : '#4caf50', detail: `共${stats.value.count}个数据点` })
   }
   boxes.push(
     { label: '标准偏差 (SD)', value: fmu(stats.value.sd), icon: 'fas fa-chart-bar', color: '#ef6c00', detail: `最小值 ${fmu(stats.value.min)} / 最大值 ${fmu(stats.value.max)}` },
@@ -305,7 +313,7 @@ function exportData() { alert('导出数据...') }
 .filter-group input { padding: 7px 12px; border: 1px solid #e0e0e0; border-radius: 8px; font-size: 13px; outline: none; }
 .chart-section { background: white; border-radius: 16px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); padding: 24px; margin-bottom: 20px; }
 .chart-section h3 { font-size: 16px; color: #1a237e; margin-bottom: 16px; }
-.stats-panel { display: grid; grid-template-columns: repeat(5, 1fr); gap: 20px; margin-bottom: 25px; }
+.stats-panel { display: grid; grid-template-columns: repeat(6, 1fr); gap: 20px; margin-bottom: 25px; }
 .stat-box { background: white; border-radius: 16px; padding: 22px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); }
 .stat-box-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; }
 .stat-box-header h4 { font-size: 14px; color: #78909c; }
@@ -323,4 +331,6 @@ tr:hover { background: #fafafa; }
 .status-dot.green { background: #4caf50; }
 .status-dot.orange { background: #ff9800; }
 .status-dot.red { background: #f44336; }
+.oot-badge { display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:700;background:#fff3e0;color:#ef6c00;border:1px solid #ffcc80; }
+.oot-none { color:#cfd8dc; }
 </style>

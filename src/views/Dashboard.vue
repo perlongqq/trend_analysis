@@ -8,7 +8,7 @@
         <p class="page-subtitle">按品种维度分析各检验项目的历史数据趋势，支持多维度筛选与对比</p>
 
         <div class="stats-grid">
-          <div class="stat-card" v-for="s in stats" :key="s.label">
+          <div class="stat-card" v-for="s in stats" :key="s.label" :class="{ clickable: s.clickable }" @click="s.clickable && filterByStatus(s.statusFilter)">
             <div class="stat-icon" :class="s.color"><i :class="s.icon"></i></div>
             <div class="stat-info">
               <h4>{{ s.value }}</h4>
@@ -45,7 +45,7 @@
             <select v-model="filters.status" @change="handleFilter">
               <option value="">全部</option>
               <option value="合格">合格</option>
-              <option value="预警">预警</option>
+              <option value="OOT">预警</option>
               <option value="不合格">不合格</option>
             </select>
           </div>
@@ -73,13 +73,14 @@
           <table>
             <thead>
               <tr>
-                <th>品种名称</th><th>报告日期</th><th>批号</th><th>检验项目</th><th>标准范围</th><th>检验结果</th><th>合格率</th><th>状态</th><th>操作</th>
+                <th>品种名称</th><th>报告日期</th><th>批号</th><th>检验项目</th><th>标准范围</th><th>检验结果</th><th>合格率</th><th>状态</th><th>OOT</th><th>操作</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="row in pagedData" :key="row.id">
                 <td><strong>{{ row.name }}</strong><br><span style="color:#90a4ae;font-size:11px">{{ row.spec }}</span></td>
                 <td>{{ row.testDate || '-' }}</td>
+                <td>{{ row.batch_number || '-' }}</td>
                 <td>{{ row.project }}</td>
                 <td>{{ row.range }}</td>
                 <td><strong :style="row.statusText === '不合格' ? 'color:#c62828' : row.statusText === '预警' ? 'color:#ef6c00' : ''">{{ row.result }}</strong></td>
@@ -90,10 +91,11 @@
                   </div>
                 </td>
                 <td><span class="status-badge" :class="row.statusClass">{{ row.statusText }}</span></td>
+                <td><span v-if="row.oot" class="oot-badge">OOT</span><span v-else class="oot-none">-</span></td>
                 <td><a href="javascript:void(0)" style="color:#1565c0;font-size:13px;font-weight:600" @click="viewTrend(row)"><i class="fas fa-chart-line"></i> 查看</a></td>
               </tr>
               <tr v-if="pagedData.length === 0">
-                <td colspan="9" style="text-align:center;padding:40px;color:#90a4ae">
+                <td colspan="10" style="text-align:center;padding:40px;color:#90a4ae">
                   <i class="fas fa-inbox" style="font-size:36px;display:block;margin-bottom:12px"></i>暂无匹配数据
                 </td>
               </tr>
@@ -121,7 +123,7 @@ const router = useRouter()
 const stats = ref([
   { value: '0', label: '在检品种总数', icon: 'fas fa-capsules', color: 'blue', trend: '加载中...', trendDir: 'up', trendIcon: 'fas fa-arrow-up' },
   { value: '0', label: '检验数据总数', icon: 'fas fa-vial', color: 'green', trend: '加载中...', trendDir: 'up', trendIcon: 'fas fa-arrow-up' },
-  { value: '0', label: '预警记录', icon: 'fas fa-exclamation-triangle', color: 'orange', trend: '加载中...', trendDir: 'down', trendIcon: 'fas fa-arrow-down' },
+  { value: '0', label: '预警', icon: 'fas fa-exclamation-triangle', color: 'orange', trend: '加载中...', trendDir: 'down', trendIcon: 'fas fa-arrow-down' },
   { value: '0', label: '不合格记录', icon: 'fas fa-times-circle', color: 'red', trend: '加载中...', trendDir: 'down', trendIcon: 'fas fa-arrow-down' },
 ])
 
@@ -151,7 +153,13 @@ const filteredData = computed(() => {
   return allData.value.filter(row => {
     if (filters.value.name && row.name !== filters.value.name) return false
     if (filters.value.project && row.project !== filters.value.project) return false
-    if (filters.value.status && row.statusText !== filters.value.status) return false
+    if (filters.value.status) {
+      if (filters.value.status === 'OOT') {
+        if (!row.oot) return false
+      } else if (row.statusText !== filters.value.status) {
+        return false
+      }
+    }
     return true
   })
 })
@@ -185,10 +193,10 @@ onMounted(async () => {
     ])
     if (s.success) {
       stats.value = [
-        { value: String(s.data.drugCount), label: '在检品种总数', icon: 'fas fa-capsules', color: 'blue', trend: '数据库统计', trendDir: 'up', trendIcon: 'fas fa-arrow-up' },
-        { value: String(s.data.itemCount), label: '检验数据总数', icon: 'fas fa-vial', color: 'green', trend: '数据库统计', trendDir: 'up', trendIcon: 'fas fa-arrow-up' },
-        { value: String(s.data.warnCount), label: '预警记录', icon: 'fas fa-exclamation-triangle', color: 'orange', trend: '需关注', trendDir: 'down', trendIcon: 'fas fa-arrow-down' },
-        { value: String(s.data.failCount), label: '不合格记录', icon: 'fas fa-times-circle', color: 'red', trend: '待处理', trendDir: 'down', trendIcon: 'fas fa-arrow-down' },
+        { value: String(s.data.drugCount), label: '在检品种总数', icon: 'fas fa-capsules', color: 'blue', trend: '数据库统计', trendDir: 'up', trendIcon: 'fas fa-arrow-up', clickable: true, statusFilter: '' },
+        { value: String(s.data.itemCount), label: '检验数据总数', icon: 'fas fa-vial', color: 'green', trend: '数据库统计', trendDir: 'up', trendIcon: 'fas fa-arrow-up', clickable: true, statusFilter: '' },
+        { value: String(s.data.ootCount), label: '预警', icon: 'fas fa-exclamation-triangle', color: 'orange', trend: '需关注', trendDir: 'down', trendIcon: 'fas fa-arrow-down', clickable: true, statusFilter: 'OOT' },
+        { value: String(s.data.failCount), label: '不合格记录', icon: 'fas fa-times-circle', color: 'red', trend: '待处理', trendDir: 'down', trendIcon: 'fas fa-arrow-down', clickable: true, statusFilter: '不合格' },
       ]
     }
     if (d.success) {
@@ -215,6 +223,11 @@ function resetFilter() {
   currentPage.value = 1
 }
 
+function filterByStatus(status) {
+  filters.value.status = status
+  currentPage.value = 1
+}
+
 function viewTrend(row) {
   router.push({ path: '/trend-detail', query: { drug: row.name, project: row.project } })
 }
@@ -232,6 +245,7 @@ function exportExcel() { alert('正在导出数据列表为Excel文件...') }
 .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; margin-bottom: 25px; }
 .stat-card { background: white; border-radius: 16px; padding: 22px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); display: flex; align-items: center; gap: 18px; transition: transform 0.3s; }
 .stat-card:hover { transform: translateY(-3px); }
+.stat-card.clickable { cursor: pointer; }
 .stat-icon { width: 56px; height: 56px; border-radius: 14px; display: flex; align-items: center; justify-content: center; font-size: 24px; }
 .stat-icon.blue { background: #e3f2fd; color: #1565c0; }
 .stat-icon.green { background: #e8f5e9; color: #2e7d32; }
@@ -270,5 +284,7 @@ tr:hover { background: #fafafa; }
 .pagination { padding: 15px 24px; display: flex; justify-content: flex-end; gap: 8px; }
 .pagination span { padding: 6px 12px; border-radius: 6px; font-size: 12px; cursor: pointer; border: 1px solid #e0e0e0; color: #546e7a; }
 .pagination span.active { background: #1a237e; color: white; border-color: #1a237e; }
+.oot-badge { display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:700;background:#fff3e0;color:#ef6c00;border:1px solid #ffcc80; }
+.oot-none { color:#cfd8dc; }
 .pagination span.disabled { opacity: 0.4; cursor: not-allowed; }
 </style>

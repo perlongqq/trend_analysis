@@ -46,6 +46,7 @@
             </select>
           </div>
           <button class="tool-btn" @click="loadData"><i class="fas fa-search"></i> 查询</button>
+          <button class="tool-btn validate-btn" @click="validateData" :disabled="validating"><i class="fas fa-check-double"></i> {{ validating ? '校验中...' : '校验数据是否合格' }}</button>
         </div>
 
           <div class="table-card">
@@ -67,7 +68,7 @@
           </div>
           <table>
             <thead>
-              <tr><th style="width:36px"><input type="checkbox" :checked="allSelected" @change="toggleAll"></th><th>品名</th><th>批号</th><th>报告书编号</th><th>报告日期</th><th>检验项目</th><th>单位</th><th>标准范围</th><th>结果</th><th>操作</th></tr>
+              <tr><th style="width:36px"><input type="checkbox" :checked="allSelected" @change="toggleAll"></th><th>品名</th><th>批号</th><th>报告书编号</th><th>报告日期</th><th>检验项目</th><th>单位</th><th>标准范围</th><th>结果</th><th>OOT</th><th>操作</th></tr>
             </thead>
             <tbody>
               <tr v-for="row in pagedData" :key="row.id" :class="{ 'row-selected': selectedIds.has(row.id) }">
@@ -80,13 +81,14 @@
                 <td>{{ row.unit || '-' }}</td>
                 <td>{{ row.lower_limit && row.upper_limit ? row.lower_limit + (row.unit||'') + '~' + row.upper_limit + (row.unit||'') : row.lower_limit ? '≥' + row.lower_limit + (row.unit||'') : row.upper_limit ? '≤' + row.upper_limit + (row.unit||'') : '应符合规定' }}</td>
                 <td><strong>{{ row.result }}</strong></td>
+                <td><span v-if="row.oot" class="oot-badge">OOT</span><span v-else class="oot-none">-</span></td>
                 <td>
                   <button class="action-link" @click="openEdit(row)" title="编辑"><i class="fas fa-edit"></i></button>
                   <button class="action-link danger" @click="handleDelete(row)" title="删除"><i class="fas fa-trash"></i></button>
                 </td>
               </tr>
               <tr v-if="pagedData.length === 0">
-                <td colspan="10" style="text-align:center;padding:40px;color:#90a4ae">暂无数据</td>
+                <td colspan="11" style="text-align:center;padding:40px;color:#90a4ae">暂无数据</td>
               </tr>
             </tbody>
           </table>
@@ -226,7 +228,12 @@
         </div>
         <div class="form-row">
           <div class="form-group"><label>检验员</label><input type="text" v-model="editForm.tester"></div>
-          <div class="form-group"><label>仪器</label><input type="text" v-model="editForm.instrument"></div>
+          <div class="form-group"><label>OOT标识</label>
+            <select v-model="editForm.oot">
+              <option :value="0">否</option>
+              <option :value="1">是</option>
+            </select>
+          </div>
           <div class="form-group"><label>状态</label>
             <select v-model="editForm.status">
               <option value="pass">合格</option>
@@ -264,6 +271,7 @@ const filterYear = ref('')
 const selectedIds = ref(new Set())
 const years = ref([])
 const categories = ref([])
+const validating = ref(false)
 
 const filteredBrowseDrugs = computed(() => {
   if (!filterCategory.value) return drugs.value
@@ -525,7 +533,7 @@ function openEdit(row) {
     test_date: row.test_date ? row.test_date.slice(0, 10) : '',
     result: row.result || '', unit: row.unit || '',
     tester: row.tester || '',
-    instrument: row.instrument || '', status: row.status || 'pass',
+    oot: row.oot != null ? row.oot : 0, status: row.status || 'pass',
     report_number: row.report_number || ''
   }
   showEdit.value = true
@@ -540,6 +548,8 @@ async function handleEditSave() {
       body.result = String(parseFloat((parseFloat(body.result) / 100).toFixed(10)))
     }
     delete body.unit
+    // oot 转为整数
+    body.oot = body.oot ? 1 : 0
     const r = await fetch(`/api/test-data/${body.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -576,6 +586,29 @@ async function handleBatchDelete() {
   selectedIds.value = new Set()
   await loadData()
   alert(`删除完成：成功 ${success} 条，失败 ${fail} 条`)
+}
+
+async function validateData() {
+  validating.value = true
+  resultMsg.value = ''
+  try {
+    const body = {}
+    if (filterDrugId.value) body.drugId = filterDrugId.value
+    if (filterTestItemId.value) body.testItemId = filterTestItemId.value
+    if (filterYear.value) body.year = filterYear.value
+    const r = await (await fetch('/api/test-data/validate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    })).json()
+    resultMsg.value = r.message
+    resultOk.value = r.success
+    if (r.success) await loadData()
+  } catch {
+    resultMsg.value = '校验失败'
+    resultOk.value = false
+  }
+  validating.value = false
 }
 </script>
 
@@ -648,6 +681,8 @@ async function handleBatchDelete() {
 .search-group select, .search-group input { padding: 8px 12px; border: 1px solid #e0e0e0; border-radius: 8px; font-size: 13px; min-width: 140px; outline: none; }
 .tool-btn { padding: 8px 18px; border: 1px solid #e0e0e0; border-radius: 8px; background: white; font-size: 13px; cursor: pointer; font-weight: 600; }
 .tool-btn:hover { border-color: #1a237e; color: #1a237e; }
+.validate-btn { background: #fff3e0; border-color: #ffb74d; color: #ef6c00; }
+.validate-btn:hover { background: #ffe0b2; }
 
 .table-card { background: white; border-radius: 16px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); overflow: hidden; }
 .table-header { padding: 18px 24px; border-bottom: 1px solid #f0f0f0; display: flex; justify-content: space-between; align-items: center; }
@@ -677,6 +712,8 @@ table input[type="checkbox"] { width: 16px; height: 16px; cursor: pointer; accen
 .status-badge.fail { background: #ffebee; color: #c62828; }
 .action-link { background: none; border: none; cursor: pointer; padding: 4px 8px; color: #1565c0; font-size: 14px; }
 .action-link.danger { color: #c62828; }
+.oot-badge { display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:700;background:#fff3e0;color:#ef6c00;border:1px solid #ffcc80; }
+.oot-none { color:#cfd8dc; }
 
 .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.4); display: flex; align-items: center; justify-content: center; z-index: 200; }
 .modal { background: white; border-radius: 16px; width: 520px; box-shadow: 0 20px 60px rgba(0,0,0,0.2); }
