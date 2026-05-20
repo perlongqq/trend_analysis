@@ -1,6 +1,9 @@
 import express from 'express'
 import mysql from 'mysql2/promise'
 import cors from 'cors'
+import bcrypt from 'bcrypt'
+
+const SALT_ROUNDS = 10
 
 const app = express()
 const PORT = 3001
@@ -22,16 +25,35 @@ process.on('unhandledRejection', (err) => {
   console.error('Unhandled rejection:', err.message)
 })
 
+async function migratePlainPasswords() {
+  try {
+    const [rows] = await pool.execute('SELECT id, password FROM users WHERE password NOT LIKE \'$2b$%\'')
+    for (const row of rows) {
+      const plainPw = String(row.password).trim()
+      const hashed = await bcrypt.hash(plainPw, SALT_ROUNDS)
+      if (!bcrypt.compareSync(plainPw, hashed)) {
+        console.warn(`Hash verification failed for user id=${row.id}, skipping`)
+        continue
+      }
+      await pool.execute('UPDATE users SET password = ? WHERE id = ?', [hashed, row.id])
+    }
+    if (rows.length) console.log(`Migrated ${rows.length} plain-text passwords to bcrypt`)
+  } catch (e) { /* skip if column/table issue */ }
+}
+
+migratePlainPasswords()
+
 // 登录验证
 app.post('/api/login', async (req, res) => {
   try {
     const { username, password } = req.body
     const [rows] = await pool.execute(
-      'SELECT id, username, real_name, role FROM users WHERE username = ? AND password = ?',
-      [username, password]
+      'SELECT id, username, password, real_name, role FROM users WHERE username = ?',
+      [username]
     )
-    if (rows.length > 0) {
-      res.json({ success: true, data: rows[0] })
+    if (rows.length > 0 && await bcrypt.compare(password, rows[0].password)) {
+      const { password: _, ...data } = rows[0]
+      res.json({ success: true, data })
     } else {
       res.json({ success: false, message: '用户名或密码错误' })
     }
@@ -289,7 +311,7 @@ app.get('/api/analysis', async (req, res) => {
     }
 
     const isPct = item.unit === '%'
-    const vals = rows.map(h => parseFloat(h.result)).filter(n => !isNaN(n))
+    const vals = rows.map(h => h.result === '未检出' ? 0 : parseFloat(h.result)).filter(n => !isNaN(n))
     const sum = vals.reduce((a, b) => a + b, 0)
     const count = vals.length
     const mean = count ? sum / count : 0
@@ -530,9 +552,10 @@ app.post('/api/personnel', async (req, res) => {
         'INSERT INTO personnel (name, username, department, position, phone, email, role, status, entry_date) VALUES (?,?,?,?,?,?,?,?,?)',
         [name, username, department, position, phone, email, role || '普通用户', status !== undefined ? status : 1, entryDate || null]
       )
+      const hashed = await bcrypt.hash('123456', SALT_ROUNDS)
       await conn.execute(
         'INSERT INTO users (username, password, real_name, role) VALUES (?, ?, ?, ?)',
-        [username, '123456', name, role || '检验员']
+        [username, hashed, name, role || '检验员']
       )
       res.json({ success: true, id: result.insertId })
     } catch (err) {
@@ -621,9 +644,11 @@ app.get('/api/personnel-departments', async (req, res) => {
 app.put('/api/user/password', async (req, res) => {
   try {
     const { username, oldPassword, newPassword } = req.body
-    const [rows] = await pool.execute('SELECT id FROM users WHERE username = ? AND password = ?', [username, oldPassword])
-    if (!rows.length) return res.json({ success: false, message: '原密码错误' })
-    await pool.execute('UPDATE users SET password = ? WHERE username = ?', [newPassword, username])
+    const [rows] = await pool.execute('SELECT id, password FROM users WHERE username = ?', [username])
+    if (!rows.length || !(await bcrypt.compare(oldPassword, rows[0].password)))
+      return res.json({ success: false, message: '原密码错误' })
+    const hashed = await bcrypt.hash(newPassword, SALT_ROUNDS)
+    await pool.execute('UPDATE users SET password = ? WHERE username = ?', [hashed, username])
     res.json({ success: true })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
@@ -645,7 +670,8 @@ app.get('/api/user/me', async (req, res) => {
 // 重置密码（管理员操作）
 app.put('/api/user/reset-password/:id', async (req, res) => {
   try {
-    await pool.execute("UPDATE users SET password = '123456' WHERE id = ?", [req.params.id])
+    const hashed = await bcrypt.hash('123456', SALT_ROUNDS)
+    await pool.execute('UPDATE users SET password = ? WHERE id = ?', [hashed, req.params.id])
     res.json({ success: true })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
@@ -929,6 +955,7 @@ app.post('/api/data/import', dataUpload.single('file'), async (req, res) => {
     const itemNames = headers.slice(3).filter(h => h)
     if (!itemNames.length) return res.json({ success: false, message: '未找到检验项目列' })
     let importCount = 0
+    const errors = []
     const conn = await pool.getConnection()
     try {
       const itemMap = {}
@@ -953,7 +980,6 @@ app.post('/api/data/import', dataUpload.single('file'), async (req, res) => {
         let reportDate = row[2]
         if (reportDate) {
           if (typeof reportDate === 'number') {
-            // Excel serial date number → convert to date string
             const d = new Date((reportDate - 25569) * 86400 * 1000)
             reportDate = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`
           } else {
@@ -964,18 +990,23 @@ app.post('/api/data/import', dataUpload.single('file'), async (req, res) => {
         for (let j = 0; j < itemNames.length; j++) {
           const result = row[j + 3]
           if (result === undefined || result === null || result === '') continue
-          const resultStr = typeof result === 'number' ? String(parseFloat(result.toFixed(10))) : String(result).trim()
-          await conn.execute(
-            'INSERT INTO test_data (drug_id, test_item_id, batch_number, report_number, test_date, result, tester, status) VALUES (?, ?, ?, ?, ?, ?, ?, \'pass\')',
-            [drugId, itemMap[itemNames[j]], batch, reportNo, reportDate, resultStr, 'admin']
-          )
-          importCount++
+          try {
+            const resultStr = typeof result === 'number' ? String(parseFloat(result.toFixed(10))) : String(result).trim()
+            await conn.execute(
+              'INSERT INTO test_data (drug_id, test_item_id, batch_number, report_number, test_date, result, tester, status) VALUES (?, ?, ?, ?, ?, ?, ?, \'pass\')',
+              [drugId, itemMap[itemNames[j]], batch, reportNo, reportDate, resultStr, 'admin']
+            )
+            importCount++
+          } catch (rowErr) {
+            errors.push(`第 ${i} 行「${batch}」项目「${itemNames[j]}」: ${rowErr.message}`)
+          }
         }
       }
       await conn.execute('INSERT INTO data_imports (filename, total_rows, batch_count) VALUES (?,?,?)', [req.file.originalname, importCount, rows.length - 1])
-      res.json({ success: true, message: `成功导入 ${importCount} 条数据（${rows.length - 1} 批次）` })
-    } catch (err) { throw err }
-    finally { conn.release(); try { fs.unlinkSync(req.file.path) } catch {} }
+      let msg = `成功导入 ${importCount} 条数据（${rows.length - 1} 批次）`
+      if (errors.length) msg += `，${errors.length} 条失败`
+      res.json({ success: true, message: msg, errors })
+    } finally { conn.release(); try { fs.unlinkSync(req.file.path) } catch {} }
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
   }
@@ -1152,7 +1183,8 @@ app.post('/api/init-database', async (req, res) => {
     // 插入默认数据
     const [[{cnt}]] = await pool.execute('SELECT COUNT(*) as cnt FROM users')
     if (cnt === 0) {
-      await pool.execute("INSERT INTO users (username, password, real_name, role) VALUES ('admin', 'admin123', '系统管理员', '管理员')")
+      const adminHashed = await bcrypt.hash('admin123', SALT_ROUNDS)
+      await pool.execute("INSERT INTO users (username, password, real_name, role) VALUES ('admin', ?, '系统管理员', '管理员')", [adminHashed])
       await pool.execute("INSERT INTO personnel (name, username, department, position, role, status) VALUES ('系统管理员', 'admin', '管理部', '系统管理员', '管理员', 1)")
     }
 

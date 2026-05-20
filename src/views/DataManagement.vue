@@ -13,6 +13,9 @@
         </div>
 
         <div class="result-msg" v-if="resultMsg" :class="resultOk ? 'success' : 'error'">{{ resultMsg }}</div>
+        <div class="result-details" :class="resultOk ? 'success' : 'error'" v-if="resultDetails.length">
+          <div v-for="(line, idx) in resultDetails" :key="idx" :class="line.startsWith('  └') ? 'detail-line' : 'file-line'">{{ line }}</div>
+        </div>
 
         <div class="divider"><span>数据浏览</span></div>
 
@@ -28,7 +31,7 @@
             <label>品种筛选</label>
             <select v-model="filterDrugId" @change="filterDrugChanged">
               <option value="">全部品种</option>
-              <option v-for="d in filteredBrowseDrugs" :key="d.id" :value="d.id">{{ d.name }}</option>
+              <option v-for="d in filteredBrowseDrugs" :key="d.id" :value="d.id">{{ d.name }}{{ d.spec ? ' ' + d.spec : '' }}</option>
             </select>
           </div>
           <div class="search-group">
@@ -68,7 +71,7 @@
           </div>
           <table>
             <thead>
-              <tr><th style="width:36px"><input type="checkbox" :checked="allSelected" @change="toggleAll"></th><th>品名</th><th>批号</th><th>报告书编号</th><th>报告日期</th><th>检验项目</th><th>单位</th><th>标准范围</th><th>结果</th><th>OOT</th><th>操作</th></tr>
+              <tr><th style="width:36px"><input type="checkbox" :checked="allSelected" @change="toggleAll"></th><th>品名</th><th>批号</th><th>报告书编号</th><th>报告日期</th><th>检验项目</th><th>单位</th><th>标准范围</th><th>结果</th><th>操作</th></tr>
             </thead>
             <tbody>
               <tr v-for="row in pagedData" :key="row.id" :class="{ 'row-selected': selectedIds.has(row.id) }">
@@ -81,14 +84,13 @@
                 <td>{{ row.unit || '-' }}</td>
                 <td>{{ row.lower_limit && row.upper_limit ? row.lower_limit + (row.unit||'') + '~' + row.upper_limit + (row.unit||'') : row.lower_limit ? '≥' + row.lower_limit + (row.unit||'') : row.upper_limit ? '≤' + row.upper_limit + (row.unit||'') : '应符合规定' }}</td>
                 <td><strong>{{ row.result }}</strong></td>
-                <td><span v-if="row.oot" class="oot-badge">OOT</span><span v-else class="oot-none">-</span></td>
                 <td>
                   <button class="action-link" @click="openEdit(row)" title="编辑"><i class="fas fa-edit"></i></button>
                   <button class="action-link danger" @click="handleDelete(row)" title="删除"><i class="fas fa-trash"></i></button>
                 </td>
               </tr>
               <tr v-if="pagedData.length === 0">
-                <td colspan="11" style="text-align:center;padding:40px;color:#90a4ae">暂无数据</td>
+                <td colspan="10" style="text-align:center;padding:40px;color:#90a4ae">暂无数据</td>
               </tr>
             </tbody>
           </table>
@@ -120,7 +122,7 @@
             <div class="form-group"><label>品名 <span style="color:#c62828">*</span></label>
               <select v-model="manual.drugId" @change="onDrugChange">
                 <option value="">请选择品种</option>
-                <option v-for="d in filteredManualDrugs" :key="d.id" :value="d.id">{{ d.name }} {{ d.spec }}</option>
+                <option v-for="d in filteredManualDrugs" :key="d.id" :value="d.id">{{ d.name }}{{ d.spec ? ' ' + d.spec : '' }}</option>
               </select>
             </div>
             <div class="form-group"><label>批号 <span style="color:#c62828">*</span></label><input type="text" v-model="manual.batch" placeholder="如：20260501"></div>
@@ -184,7 +186,7 @@
                 </select>
                 <select v-model="sf.drugId" class="file-drug-select">
                   <option value="">品种</option>
-                  <option v-for="d in drugsForFile(sf)" :key="d.id" :value="d.id">{{ d.name }}</option>
+                  <option v-for="d in drugsForFile(sf)" :key="d.id" :value="d.id">{{ d.name }}{{ d.spec ? ' ' + d.spec : '' }}</option>
                 </select>
                 <button class="file-remove" @click="removeFile(idx)" title="移除此文件"><i class="fas fa-times"></i></button>
               </div>
@@ -227,7 +229,7 @@
           <div class="form-group"><label>结果</label><input type="text" v-model="editForm.result"></div>
         </div>
         <div class="form-row">
-          <div class="form-group"><label>检验员</label><input type="text" v-model="editForm.tester"></div>
+          <div class="form-group"><label>数据上传者</label><input type="text" v-model="editForm.tester"></div>
           <div class="form-group"><label>OOT标识</label>
             <select v-model="editForm.oot">
               <option :value="0">否</option>
@@ -263,6 +265,7 @@ const selectedFiles = ref([])
 const importing = ref(false)
 const resultMsg = ref('')
 const resultOk = ref(false)
+const resultDetails = ref([])
 const filterDrugId = ref('')
 const filterCategory = ref('')
 const filterTestItemId = ref('')
@@ -516,15 +519,21 @@ async function handleImport() {
     try {
       const r = await fetch('/api/data/import', { method: 'POST', body: fd })
       const d = await r.json()
-      if (d.success) { successCount++; details.push(`${sf.file.name}: ${d.message}`) }
-      else { failCount++; details.push(`${sf.file.name}: ${d.message}`) }
-    } catch { failCount++; details.push(`${sf.file.name}: 导入失败`) }
+      if (d.success) {
+        successCount++; details.push(`${sf.file.name}: ${d.message}`)
+        if (d.errors && d.errors.length) {
+          for (const e of d.errors) details.push(`  └─ ${e}`)
+        }
+      } else {
+        failCount++; details.push(`${sf.file.name}: ${d.message}`)
+      }
+    } catch { failCount++; details.push(`${sf.file.name}: 导入失败（网络/服务异常）`) }
   }
   resultMsg.value = `成功 ${successCount} 个文件，失败 ${failCount} 个文件`
   resultOk.value = failCount === 0
+  resultDetails.value = details
   if (successCount > 0) { clearFiles(); await loadImports(); await loadData() }
   importing.value = false
-  alert(details.join('\n'))
 }
 
 function openEdit(row) {
@@ -645,9 +654,14 @@ async function validateData() {
 .btn-cancel { border: 1px solid #e0e0e0; background: white; }
 .btn-save { background: linear-gradient(135deg, #1a237e, #3949ab); color: white; }
 .btn-save:disabled { opacity: 0.7; }
-.result-msg { padding: 12px 18px; border-radius: 10px; font-size: 13px; font-weight: 600; margin-bottom: 20px; }
-.result-msg.success { background: #e8f5e9; color: #2e7d32; }
-.result-msg.error { background: #ffebee; color: #c62828; }
+.result-msg { padding: 12px 18px; border-radius: 10px; font-size: 13px; font-weight: 600; margin-bottom: 0; }
+.result-msg.success { background: #e8f5e9; color: #2e7d32; border-radius: 10px 10px 0 0; }
+.result-msg.error { background: #ffebee; color: #c62828; border-radius: 10px 10px 0 0; }
+.result-details { padding: 12px 18px; font-size: 12px; margin-bottom: 20px; border-radius: 0 0 10px 10px; }
+.result-details.success { background: #e8f5e9; }
+.result-details.error { background: #ffebee; }
+.result-details .file-line { color: #37474f; font-weight: 600; padding: 2px 0; }
+.result-details .detail-line { color: #546e7a; padding: 1px 0 1px 16px; font-family: monospace; white-space: pre-wrap; word-break: break-all; }
 
 .manual-card { background: white; border-radius: 16px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); padding: 20px; margin-bottom: 20px; }
 .manual-card .form-row { display: flex; gap: 14px; margin-bottom: 16px; flex-wrap: wrap; }

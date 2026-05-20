@@ -47,7 +47,7 @@ const canManage = computed(() => userRole.value === '管理员' || userRole.valu
 <style scoped>
 .sidebar {
   position: fixed; left: 0; top: 0; width: 240px; height: 100vh;
-  background: linear-gradient(180deg, #1a237e, #283593);
+  background: var(--sidebar-bg, #1a237e);
   color: white; z-index: 100; overflow-y: auto;
 }
 .sidebar-header {
@@ -64,7 +64,7 @@ const canManage = computed(() => userRole.value === '管理员' || userRole.valu
 }
 .nav-item:hover, .nav-item.active {
   background: rgba(255,255,255,0.15);
-  border-left: 4px solid #64b5f6;
+  border-left: 4px solid var(--accent, #64b5f6);
 }
 .nav-item i { width: 24px; margin-right: 12px; font-size: 16px; }
 .nav-item.active { background: rgba(255,255,255,0.2); }
