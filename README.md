@@ -158,12 +158,23 @@ cd /home/web/html/trend_analysis
 
 ### 第六步：初始化数据库
 
+系统提供两种初始化方式，任选其一即可。
+
+**方式一：通过浏览器自动初始化（推荐）**
+
+1. 确保后端服务已启动（见第十步）
+2. 在浏览器中访问 `http://服务器IP:5173/init`
+3. 点击「初始化数据库」按钮，系统会自动创建所有表并插入默认数据
+4. 初始化完成后，页面会显示各表创建状态
+
+**方式二：手动导入 SQL**
+
 ```bash
 # 登录 MySQL
 mysql -u root -p
 ```
 
-在 MySQL 命令行中执行以下 SQL 创建所有表：
+在 MySQL 命令行中依次执行：
 
 ```sql
 USE lab_trend;
@@ -174,7 +185,7 @@ CREATE TABLE IF NOT EXISTS users (
   username varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
   password varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
   real_name varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
-  role varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT '普通用户',
+  role varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT 'user',
   created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY username (username)
@@ -217,6 +228,7 @@ CREATE TABLE IF NOT EXISTS test_data (
   tester varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   instrument varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   status varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT 'pending',
+  oot tinyint(1) DEFAULT 0,
   PRIMARY KEY (id),
   KEY drug_id (drug_id),
   KEY test_item_id (test_item_id),
@@ -233,7 +245,7 @@ CREATE TABLE IF NOT EXISTS personnel (
   position varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   phone varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   email varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
-  role varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT '普通用户',
+  role varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT 'user',
   status tinyint DEFAULT '1',
   entry_date date DEFAULT NULL,
   created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
@@ -294,18 +306,13 @@ CREATE TABLE IF NOT EXISTS alert_events (
   KEY rule_id (rule_id),
   CONSTRAINT alert_events_ibfk_1 FOREIGN KEY (rule_id) REFERENCES alert_rules (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-```
 
-### 第七步：插入默认数据
-
-在 MySQL 命令行中继续执行：
-
-```sql
 -- 插入默认管理员账号（用户名: admin, 密码: admin123）
-INSERT INTO users (username, password, real_name, role) VALUES ('admin', 'admin123', '系统管理员', '管理员');
+-- 密码已使用 bcrypt 加密，请勿手动修改
+INSERT INTO users (username, password, real_name, role) VALUES ('admin', '$2b$10$...', '系统管理员', 'admin');
 
 -- 插入默认人员记录
-INSERT INTO personnel (name, username, department, position, role, status) VALUES ('系统管理员', 'admin', '管理部', '系统管理员', '管理员', 1);
+INSERT INTO personnel (name, username, department, position, role, status) VALUES ('系统管理员', 'admin', '管理部', '系统管理员', 'admin', 1);
 
 -- 插入默认分类
 INSERT INTO categories (name) VALUES
@@ -326,6 +333,8 @@ INSERT INTO alert_rules (name, description, enabled) VALUES
 
 EXIT
 ```
+
+> **注意：** 密码使用 bcrypt 存储，手动插入时需要填入有效的 bcrypt 哈希值。推荐使用方式一（浏览器初始化）自动完成，或启动后端后调用 `POST /api/init-database` 接口。
 
 ### 第八步：安装项目依赖
 
