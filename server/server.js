@@ -12,11 +12,12 @@ app.use(cors())
 app.use(express.json())
 
 const pool = mysql.createPool({
-  host: '172.18.0.3',
+  host: '172.18.0.2',
   user: 'root',
   password: 'DT+com5cTxFyqVl1E4rUUQ==',
   database: 'lab_trend',
   port: 3306,
+  charset: 'UTF8MB4_UNICODE_CI',
   waitForConnections: true,
   connectionLimit: 10
 })
@@ -1297,6 +1298,15 @@ app.get('/api/data/imports', async (req, res) => {
   try {
     const [rows] = await pool.execute('SELECT * FROM data_imports ORDER BY created_at DESC')
     res.json({ success: true, data: rows })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.delete('/api/data/imports', async (req, res) => {
+  try {
+    const [result] = await pool.execute('DELETE FROM data_imports')
+    res.json({ success: true, message: `已清除 ${result.affectedRows} 条导入记录` })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
   }

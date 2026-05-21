@@ -279,7 +279,7 @@ async function saveDisplay() {
 .save-btn { align-self: flex-start; padding: 8px 20px; border: none; border-radius: 8px; background: linear-gradient(135deg, var(--primary, #1a237e), var(--primary-light, #3949ab)); color: white; font-size: 13px; font-weight: 600; cursor: pointer; margin-top: 4px; }
 .save-btn:hover { opacity: 0.9; }
 
-.theme-selector { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.theme-selector { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .theme-option { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 2px solid #e0e0e0; border-radius: 8px; cursor: pointer; transition: all 0.2s; }
 .theme-option:hover { border-color: var(--primary, #1a237e); }
 .theme-option.active { border-color: var(--primary, #1a237e); background: #e8eaf6; }

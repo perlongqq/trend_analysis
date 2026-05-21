@@ -199,7 +199,10 @@
         </div>
 
         <div class="table-card" style="margin-top:20px">
-          <div class="table-header"><h3><i class="fas fa-history"></i> 导入历史</h3></div>
+          <div class="table-header">
+            <h3><i class="fas fa-history"></i> 导入历史</h3>
+            <button class="clear-btn" @click="clearImports" v-if="imports.length"><i class="fas fa-trash-alt"></i> 清除记录</button>
+          </div>
           <table>
             <thead><tr><th>文件名</th><th>数据条数</th><th>批次数量</th><th>导入时间</th></tr></thead>
             <tbody>
@@ -459,6 +462,15 @@ async function loadImports() {
   if (data.success) imports.value = data.data
 }
 
+async function clearImports() {
+  if (!confirm('确定清除所有导入历史记录？')) return
+  try {
+    const r = await (await fetch('/api/data/imports', { method: 'DELETE' })).json()
+    if (r.success) { imports.value = []; alert(r.message) }
+    else alert(r.message || '清除失败')
+  } catch { alert('清除失败') }
+}
+
 async function loadData() {
   currentPage.value = 1
   const params = new URLSearchParams()
@@ -700,7 +712,9 @@ async function validateData() {
 
 .table-card { background: white; border-radius: 16px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); overflow: hidden; }
 .table-header { padding: 18px 24px; border-bottom: 1px solid #f0f0f0; display: flex; justify-content: space-between; align-items: center; }
-.table-header h3 { font-size: 16px; color: #1a237e; }
+.table-header h3 { font-size: 16px; color: var(--header-color, #1a237e); }
+.clear-btn { padding: 6px 14px; border: 1px solid #e0e0e0; border-radius: 8px; background: white; color: #c62828; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 5px; }
+.clear-btn:hover { background: #ffebee; border-color: #c62828; }
 .page-size { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #78909c; }
 .page-size select { padding: 4px 8px; border: 1px solid #e0e0e0; border-radius: 6px; font-size: 12px; outline: none; }
 
