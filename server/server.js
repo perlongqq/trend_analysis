@@ -551,12 +551,12 @@ app.post('/api/personnel', async (req, res) => {
     try {
       const [result] = await conn.execute(
         'INSERT INTO personnel (name, username, department, position, phone, email, role, status, entry_date) VALUES (?,?,?,?,?,?,?,?,?)',
-        [name, username, department, position, phone, email, role || '普通用户', status !== undefined ? status : 1, entryDate || null]
+        [name, username, department, position, phone, email, role || 'user', status !== undefined ? status : 1, entryDate || null]
       )
       const hashed = await bcrypt.hash('123456', SALT_ROUNDS)
       await conn.execute(
         'INSERT INTO users (username, password, real_name, role) VALUES (?, ?, ?, ?)',
-        [username, hashed, name, role || '检验员']
+        [username, hashed, name, role || 'inspector']
       )
       res.json({ success: true, id: result.insertId })
     } catch (err) {
@@ -1185,8 +1185,8 @@ app.post('/api/init-database', async (req, res) => {
     const [[{cnt}]] = await pool.execute('SELECT COUNT(*) as cnt FROM users')
     if (cnt === 0) {
       const adminHashed = await bcrypt.hash('admin123', SALT_ROUNDS)
-      await pool.execute("INSERT INTO users (username, password, real_name, role) VALUES ('admin', ?, '系统管理员', '管理员')", [adminHashed])
-      await pool.execute("INSERT INTO personnel (name, username, department, position, role, status) VALUES ('系统管理员', 'admin', '管理部', '系统管理员', '管理员', 1)")
+      await pool.execute("INSERT INTO users (username, password, real_name, role) VALUES ('admin', ?, '系统管理员', 'admin')", [adminHashed])
+      await pool.execute("INSERT INTO personnel (name, username, department, position, role, status) VALUES ('系统管理员', 'admin', '管理部', '系统管理员', 'admin', 1)")
     }
 
     const [[{cc}]] = await pool.execute('SELECT COUNT(*) as cc FROM categories')

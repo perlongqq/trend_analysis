@@ -115,18 +115,19 @@ import { ref, computed, onMounted } from 'vue'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
 import { fetchReports, uploadReport, deleteReport, fetchDrugs, fetchDrugCategories } from '../utils/api.js'
+import { isAdmin as checkAdmin, canManage as checkCanManage } from '../role.js'
 
 const isAdmin = computed(() => {
   try {
     const user = JSON.parse(localStorage.getItem('current_user'))
-    return user?.role === '管理员' || user?.role === '数据管理员'
+    return checkCanManage(user?.role)
   } catch { return false }
 })
 
 const canDelete = computed(() => {
   try {
     const user = JSON.parse(localStorage.getItem('current_user'))
-    return user?.role === '管理员'
+    return checkAdmin(user?.role)
   } catch { return false }
 })
 

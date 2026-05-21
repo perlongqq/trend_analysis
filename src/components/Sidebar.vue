@@ -32,6 +32,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { isAdmin as checkAdmin, canManage as checkCanManage } from '../role.js'
 
 const userRole = computed(() => {
   try {
@@ -40,8 +41,8 @@ const userRole = computed(() => {
   } catch { return '' }
 })
 
-const isAdmin = computed(() => userRole.value === '管理员')
-const canManage = computed(() => userRole.value === '管理员' || userRole.value === '数据管理员')
+const isAdmin = computed(() => checkAdmin(userRole.value))
+const canManage = computed(() => checkCanManage(userRole.value))
 </script>
 
 <style scoped>

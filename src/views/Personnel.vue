@@ -7,8 +7,8 @@
         <div class="page-header">
           <button class="back-btn" @click="$router.push('/dashboard')"><i class="fas fa-arrow-left"></i> 返回</button>
           <div>
-            <h2 class="page-title">{{ profile.role === '管理员' ? '人员管理' : '个人资料' }}</h2>
-            <p class="page-subtitle">{{ profile.role === '管理员' ? '统一管理人员信息、岗位、权限及在职状态' : '查看和修改您的个人资料' }}</p>
+            <h2 class="page-title">{{ profile.role === 'admin' ? '人员管理' : '个人资料' }}</h2>
+            <p class="page-subtitle">{{ profile.role === 'admin' ? '统一管理人员信息、岗位、权限及在职状态' : '查看和修改您的个人资料' }}</p>
           </div>
         </div>
 
@@ -21,7 +21,7 @@
             <div class="profile-avatar">
               <div class="avatar-circle">{{ profile.name ? profile.name.charAt(0) : '?' }}</div>
               <h4>{{ profile.name || '加载中...' }}</h4>
-              <span class="profile-role" :class="profile.role === '管理员' ? 'admin' : ''">{{ profile.role }}</span>
+              <span class="profile-role" :class="profile.role === 'admin' ? 'admin' : ''">{{ roleLabel(profile.role) }}</span>
             </div>
             <div class="profile-fields">
               <div class="form-row">
@@ -129,7 +129,7 @@
                   <td>{{ p.position }}</td>
                   <td>{{ p.phone }}</td>
                   <td>{{ p.email }}</td>
-                  <td><span class="role-badge" :class="p.role === '管理员' ? 'admin' : ''">{{ p.role }}</span></td>
+                  <td><span class="role-badge" :class="p.role === 'admin' ? 'admin' : ''">{{ roleLabel(p.role) }}</span></td>
                   <td><span class="status-dot" :class="p.status ? 'green' : 'red'"></span>{{ p.status ? '在职' : '离职' }}</td>
                   <td>{{ p.entry_date }}</td>
                   <td>
@@ -194,9 +194,7 @@
           <div class="form-group">
             <label>角色</label>
             <select v-model="form.role">
-              <option value="普通用户">普通用户</option>
-              <option value="数据管理员">数据管理员</option>
-              <option value="管理员">管理员</option>
+              <option v-for="r in roles" :key="r.value" :value="r.value">{{ r.label }}</option>
             </select>
           </div>
           <div class="form-group">
@@ -229,20 +227,28 @@
 import { ref, computed, onMounted } from 'vue'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
+import { isAdmin as checkAdmin, roleOptions, roleLabel } from '../role.js'
 import { fetchPersonnel, createPersonnel, updatePersonnel, deletePersonnel, fetchDepartments, changePassword, fetchCurrentUser, resetPassword } from '../utils/api.js'
 
-const list = ref([])
+const data = ref([])
 const departments = ref([])
-const filters = ref({ department: '', status: '', keyword: '' })
-const showDialog = ref(false)
-const isEdit = ref(false)
+const loading = ref(false)
+const showForm = ref(false)
+const showDetail = ref(false)
+const detailPerson = ref(null)
 const saving = ref(false)
 const editingId = ref(null)
 const profileSaving = ref(false)
+const list = ref([])
+const filters = ref({ department: '', status: '', keyword: '' })
+const showDialog = ref(false)
+const isEdit = ref(false)
+
+const roles = ref(roleOptions())
 
 const form = ref({
   name: '', username: '', department: '', position: '',
-  phone: '', email: '', role: '普通用户', status: 1, entryDate: ''
+  phone: '', email: '', role: 'user', status: 1, entryDate: ''
 })
 
 // 当前用户信息
@@ -250,12 +256,12 @@ const profile = ref({ name: '', username: '', role: '' })
 const profileForm = ref({ name: '', department: '', position: '', phone: '', email: '' })
 const passwordForm = ref({ oldPassword: '', newPassword: '' })
 
-const isAdmin = computed(() => profile.value.role === '管理员')
+const isAdmin = computed(() => checkAdmin(profile.value.role))
 
 const canManagePersonnel = computed(() => {
   try {
     const user = JSON.parse(localStorage.getItem('current_user'))
-    return user?.role === '管理员'
+    return checkAdmin(user?.role)
   } catch { return false }
 })
 
@@ -353,7 +359,7 @@ async function loadData() {
 }
 
 function resetForm() {
-  form.value = { name: '', username: '', department: '', position: '', phone: '', email: '', role: '普通用户', status: 1, entryDate: '' }
+  form.value = { name: '', username: '', department: '', position: '', phone: '', email: '', role: 'user', status: 1, entryDate: '' }
   editingId.value = null
 }
 
