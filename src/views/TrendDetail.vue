@@ -1,0 +1,336 @@
+<template>
+  <div class="layout">
+    <Sidebar />
+    <div class="main-content">
+      <TopBar :breadcrumbHtml="breadcrumbHtml" />
+      <div class="content">
+        <div class="drug-header">
+          <div class="drug-info">
+            <h2><i class="fas fa-capsules" style="color:#1a237e;margin-right:10px"></i>{{ currentDrug.name }}</h2>
+            <div class="drug-tags">
+              <span class="tag blue">{{ currentDrug.category }}</span>
+              <span class="tag green">{{ currentDrug.type }}</span>
+              <span class="tag orange">{{ currentDrug.approval }}</span>
+              <span class="tag blue">规格: {{ currentDrug.spec }}</span>
+            </div>
+            <div class="drug-meta">
+              <span>生产企业: <strong>{{ currentDrug.manufacturer }}</strong></span>
+              <span>数据条数: <strong>{{ stats.count }}条</strong></span>
+            </div>
+          </div>
+          <div class="drug-actions">
+            <button class="btn btn-outline" @click="goBack"><i class="fas fa-arrow-left"></i> 返回</button>
+            <button class="btn btn-outline" @click="exportReport"><i class="fas fa-file-export"></i> 导出</button>
+          </div>
+        </div>
+
+        <div class="project-tabs">
+          <button v-for="tab in projectTabs" :key="tab" class="project-tab" :class="{ active: activeTab === tab }" @click="switchTab(tab)">{{ tab }}</button>
+        </div>
+
+        <div class="date-filter" v-if="hasLimits">
+          <div class="filter-group"><label>起始日期</label><input type="date" v-model="dateFrom"></div>
+          <div class="filter-group"><label>结束日期</label><input type="date" v-model="dateTo"></div>
+          <button class="btn btn-outline" style="padding:7px 16px" @click="applyDateFilter">查询</button>
+        </div>
+
+        <div class="chart-section" v-if="hasLimits && chartData.length > 1">
+          <h3><i class="fas fa-chart-line"></i> {{ activeTab }}趋势图</h3>
+          <svg :viewBox="'0 0 ' + chartW + ' ' + chartH" style="width:100%;height:300px">
+            <!-- 合格范围区域 -->
+            <rect v-if="upperLimit !== null && lowerLimit !== null" :x="margin" :y="yPos(upperLimit)" :width="chartW - margin * 2" :height="yPos(lowerLimit) - yPos(upperLimit)" fill="#e8f5e9" opacity="0.3" rx="4"/>
+            <rect v-else-if="upperLimit !== null" :x="margin" :y="margin" :width="chartW - margin * 2" :height="yPos(upperLimit) - margin" fill="#e8f5e9" opacity="0.3" rx="4"/>
+            <rect v-else-if="lowerLimit !== null" :x="margin" :y="yPos(lowerLimit)" :width="chartW - margin * 2" :height="chartH - margin - yPos(lowerLimit)" fill="#e8f5e9" opacity="0.3" rx="4"/>
+            <!-- 上下限线 -->
+            <line v-if="upperLimit !== null" :x1="margin" :y1="yPos(upperLimit)" :x2="chartW - margin" :y2="yPos(upperLimit)" stroke="#e53935" stroke-width="1.5" stroke-dasharray="5,3"/>
+            <text v-if="upperLimit !== null" :x="chartW - margin" :y="yPos(upperLimit) - 4" fill="#e53935" font-size="10" text-anchor="end">上限 {{ upperLimit }}</text>
+            <line v-if="lowerLimit !== null" :x1="margin" :y1="yPos(lowerLimit)" :x2="chartW - margin" :y2="yPos(lowerLimit)" stroke="#e53935" stroke-width="1.5" stroke-dasharray="5,3"/>
+            <text v-if="lowerLimit !== null" :x="chartW - margin" :y="yPos(lowerLimit) + 14" fill="#e53935" font-size="10" text-anchor="end">下限 {{ lowerLimit }}</text>
+            <!-- 控制限线（OOT） -->
+            <line v-if="controlLimits?.ucl3 !== null" :x1="margin" :y1="yPos(controlLimits.ucl3)" :x2="chartW - margin" :y2="yPos(controlLimits.ucl3)" stroke="#ff9800" stroke-width="1.5" stroke-dasharray="8,4"/>
+            <text v-if="controlLimits?.ucl3 !== null" :x="chartW - margin" :y="yPos(controlLimits.ucl3) - 4" fill="#ff9800" font-size="10" text-anchor="end">UCL {{ controlLimits.ucl3 }}</text>
+            <line v-if="controlLimits?.lcl3 !== null" :x1="margin" :y1="yPos(controlLimits.lcl3)" :x2="chartW - margin" :y2="yPos(controlLimits.lcl3)" stroke="#ff9800" stroke-width="1.5" stroke-dasharray="8,4"/>
+            <text v-if="controlLimits?.lcl3 !== null" :x="chartW - margin" :y="yPos(controlLimits.lcl3) + 14" fill="#ff9800" font-size="10" text-anchor="end">LCL {{ controlLimits.lcl3 }}</text>
+            <line v-if="controlLimits?.ucl2 !== null" :x1="margin" :y1="yPos(controlLimits.ucl2)" :x2="chartW - margin" :y2="yPos(controlLimits.ucl2)" stroke="#ffb74d" stroke-width="1" stroke-dasharray="5,3"/>
+            <text v-if="controlLimits?.ucl2 !== null" :x="chartW - margin" :y="yPos(controlLimits.ucl2) - 4" fill="#ffb74d" font-size="10" text-anchor="end">+2σ {{ controlLimits.ucl2 }}</text>
+            <line v-if="controlLimits?.lcl2 !== null" :x1="margin" :y1="yPos(controlLimits.lcl2)" :x2="chartW - margin" :y2="yPos(controlLimits.lcl2)" stroke="#ffb74d" stroke-width="1" stroke-dasharray="5,3"/>
+            <text v-if="controlLimits?.lcl2 !== null" :x="chartW - margin" :y="yPos(controlLimits.lcl2) + 14" fill="#ffb74d" font-size="10" text-anchor="end">-2σ {{ controlLimits.lcl2 }}</text>
+            <line v-if="controlLimits?.mean !== null" :x1="margin" :y1="yPos(controlLimits.mean)" :x2="chartW - margin" :y2="yPos(controlLimits.mean)" stroke="#4caf50" stroke-width="1.5" stroke-dasharray="3,3"/>
+            <text v-if="controlLimits?.mean !== null" :x="chartW - margin" :y="yPos(controlLimits.mean) - 4" fill="#4caf50" font-size="10" text-anchor="end">CL {{ controlLimits.mean }}</text>
+            <!-- 数据折线 -->
+            <polyline :points="chartLine" fill="none" stroke="#1a237e" stroke-width="2" stroke-linejoin="round"/>
+            <!-- 数据点 -->
+            <circle v-for="(pt, i) in chartData" :key="i" :cx="pt.x" :cy="pt.y" r="4" fill="#1a237e" stroke="white" stroke-width="1.5">
+              <title>{{ pt.batch }} - {{ pt.result }}</title>
+            </circle>
+            <!-- 最新数据点突出 -->
+            <circle v-if="chartData.length" :cx="chartData[chartData.length - 1].x" :cy="chartData[chartData.length - 1].y" r="6" fill="#ff5722" stroke="white" stroke-width="2">
+              <title>{{ chartData[chartData.length - 1].batch }} - {{ chartData[chartData.length - 1].result }}</title>
+            </circle>
+            <!-- OOT数据点 -->
+            <circle v-for="(pt, i) in chartData.filter(p => p.oot)" :key="'oot'+i" :cx="pt.x" :cy="pt.y" r="7" fill="none" stroke="#e53935" stroke-width="2.5">
+              <title>{{ pt.batch }} - {{ pt.result }} (OOT)</title>
+            </circle>
+            <!-- X轴标签 -->
+            <text v-for="(pt, i) in chartLabelX" :key="'x'+i" :x="pt.x" y="290" fill="#90a4ae" font-size="9" text-anchor="middle">{{ pt.label }}</text>
+            <!-- 图例 -->
+            <rect x="60" y="5" width="10" height="10" fill="#1a237e" rx="2"/><text x="75" y="14" fill="#78909c" font-size="10">实测值</text>
+            <line x1="130" y1="10" x2="150" y2="10" stroke="#e53935" stroke-width="2" stroke-dasharray="4,2"/><text x="155" y="14" fill="#78909c" font-size="10">标准限值</text>
+            <line v-if="controlLimits" x1="220" y1="10" x2="240" y2="10" stroke="#ff9800" stroke-width="2" stroke-dasharray="8,4"/><text v-if="controlLimits" x="245" y="14" fill="#78909c" font-size="10">控制限</text>
+            <circle cx="325" cy="10" r="4" fill="none" stroke="#e53935" stroke-width="2"/><text x="335" y="14" fill="#78909c" font-size="10">OOT</text>
+          </svg>
+        </div>
+        <div class="no-chart" v-else-if="hasLimits && chartData.length <= 1">
+          <p style="text-align:center;padding:30px;color:#90a4ae">数据点不足，无法绘制趋势图</p>
+        </div>
+
+        <div class="stats-panel">
+          <div class="stat-box" v-for="s in statBoxes" :key="s.label">
+            <div class="stat-box-header"><h4>{{ s.label }}</h4><i :class="s.icon"></i></div>
+            <div class="stat-value" :style="{ color: s.color }">{{ s.value }}</div>
+            <div class="stat-detail">{{ s.detail }}</div>
+          </div>
+        </div>
+
+        <div class="data-table-card">
+          <div class="data-table-header">
+            <h3><i class="fas fa-table"></i> {{ activeTab }}历史数据明细</h3>
+            <button class="btn btn-outline" style="padding:7px 14px;font-size:12px" @click="exportData"><i class="fas fa-download"></i> 导出</button>
+          </div>
+          <table>
+            <thead><tr><th>序号</th><th>批号</th><th>报告日期</th><th>检验结果</th><th>标准范围</th><th>偏差</th><th>数据上传者</th><th>状态</th><th>OOT</th></tr></thead>
+            <tbody>
+              <tr v-for="(row, idx) in historyData" :key="row.id">
+                <td>{{ idx + 1 }}</td><td>{{ row.batch }}</td><td>{{ row.testDate }}</td>
+                <td><strong :style="row.statusClass === 'red' ? 'color:#c62828' : row.statusClass === 'orange' ? 'color:#ef6c00' : ''">{{ row.result }}<span v-if="row.unit" style="font-weight:400;color:#90a4ae;margin-left:2px">{{ row.unit }}</span></strong></td>
+                <td>{{ row.range }}</td><td>{{ row.deviation || '-' }}</td><td>{{ row.tester }}</td>
+                <td><span class="status-dot" :class="row.statusClass"></span>{{ row.statusText }}</td>
+                <td><span v-if="row.oot" class="oot-badge">OOT</span><span v-else class="oot-none">-</span></td>
+              </tr>
+              <tr v-if="historyData.length === 0"><td colspan="9" style="text-align:center;padding:40px;color:#90a4ae">暂无数据</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { ref, computed, onMounted } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
+import Sidebar from '../components/Sidebar.vue'
+import TopBar from '../components/TopBar.vue'
+import { fetchAnalysis } from '../utils/api.js'
+
+const router = useRouter()
+const route = useRoute()
+
+const currentDrug = ref({ name: '', category: '', type: '', approval: '', spec: '', manufacturer: '' })
+const projectTabs = ref([])
+const activeTab = ref('')
+const stats = ref({ mean: '-', sd: '-', cv: '-', min: '-', max: '-', count: 0 })
+const historyData = ref([])
+const lowerLimit = ref(null)
+const upperLimit = ref(null)
+const chartUnit = ref('')
+const controlLimits = ref(null)
+const dateFrom = ref('')
+const dateTo = ref('')
+
+function defaultDateRange() {
+  const now = new Date()
+  dateTo.value = now.toISOString().slice(0, 10)
+  const past = new Date(now)
+  past.setFullYear(past.getFullYear() - 1)
+  dateFrom.value = past.toISOString().slice(0, 10)
+}
+
+const margin = 60
+const chartW = 900
+const chartH = 300
+
+const hasLimits = computed(() => lowerLimit.value !== null || upperLimit.value !== null)
+
+const chartData = computed(() => {
+  const pts = []
+  for (let i = 0; i < historyData.value.length; i++) {
+    const h = historyData.value[i]
+    if (h.rawValue === null) continue
+    const x = margin + (i / Math.max(historyData.value.length - 1, 1)) * (chartW - margin * 2)
+    const y = yVal(h.rawValue)
+    pts.push({ x, y, rawValue: h.rawValue, batch: h.batch, result: h.result, oot: h.oot })
+  }
+  return pts
+})
+
+const chartLine = computed(() => chartData.value.map(p => `${p.x},${p.y}`).join(' '))
+
+const chartLabelX = computed(() => {
+  const data = historyData.value.filter(h => h.rawValue !== null)
+  if (data.length <= 1) return []
+  const step = Math.max(1, Math.floor(data.length / 8))
+  const labels = []
+  for (let i = 0; i < data.length; i += step) {
+    const x = margin + (i / Math.max(data.length - 1, 1)) * (chartW - margin * 2)
+    labels.push({ x, label: data[i].batch || '' })
+  }
+  return labels
+})
+
+function yVal(v) {
+  const data = historyData.value.filter(h => h.rawValue !== null).map(h => h.rawValue)
+  if (!data.length) return 140
+  const dataMin = Math.min(...data)
+  const dataMax = Math.max(...data)
+  const dataRange = dataMax - dataMin || 1
+  const lo = parseFloat(lowerLimit.value)
+  const hi = parseFloat(upperLimit.value)
+  const min = Math.min(dataMin - dataRange * 0.5, isNaN(lo) ? dataMin : lo)
+  const max = Math.max(dataMax + dataRange * 0.5, isNaN(hi) ? dataMax : hi)
+  const range = max - min || 1
+  return 20 + (1 - (v - min) / range) * 240
+}
+
+function yPos(limit) {
+  if (!limit) return 20
+  return yVal(parseFloat(limit))
+}
+
+const breadcrumbHtml = computed(() => `首页 / 数据趋势分析 / <span>${currentDrug.value.name} - ${activeTab.value}</span>`)
+
+const statBoxes = computed(() => {
+  const u = chartUnit.value ? ' ' + chartUnit.value : ''
+  const fmt = (v) => v !== '-' ? parseFloat(parseFloat(v).toFixed(4)) : '-'
+  const fmu = (v) => v !== '-' ? fmt(v) + u : '-'
+  const boxes = [
+    { label: '平均值 (Mean)', value: fmu(stats.value.mean), icon: 'fas fa-calculator', color: '#1565c0', detail: `基于${stats.value.count}条数据` },
+  ]
+  if (controlLimits.value) {
+    if (controlLimits.value.ucl3 !== null) {
+      boxes.push({ label: 'UCL (+3σ)', value: fmt(controlLimits.value.ucl3) + u, icon: 'fas fa-arrow-up', color: '#ff9800', detail: '上控制限' })
+    } else if (controlLimits.value.ucl2 !== null) {
+      boxes.push({ label: 'UCL (+2σ)', value: fmt(controlLimits.value.ucl2) + u, icon: 'fas fa-arrow-up', color: '#ffb74d', detail: '上控制限' })
+    }
+    if (controlLimits.value.lcl3 !== null) {
+      boxes.push({ label: 'LCL (-3σ)', value: fmt(controlLimits.value.lcl3) + u, icon: 'fas fa-arrow-down', color: '#ff9800', detail: '下控制限' })
+    } else if (controlLimits.value.lcl2 !== null) {
+      boxes.push({ label: 'LCL (-2σ)', value: fmt(controlLimits.value.lcl2) + u, icon: 'fas fa-arrow-down', color: '#ffb74d', detail: '下控制限' })
+    }
+    const ootCount = historyData.value.filter(h => h.oot).length
+    boxes.push({ label: 'OOT 数量', value: `${ootCount}点`, icon: 'fas fa-exclamation-triangle', color: ootCount > 0 ? '#e53935' : '#4caf50', detail: `共${stats.value.count}个数据点` })
+  }
+  boxes.push(
+    { label: '标准偏差 (SD)', value: fmu(stats.value.sd), icon: 'fas fa-chart-bar', color: '#ef6c00', detail: `最小值 ${fmu(stats.value.min)} / 最大值 ${fmu(stats.value.max)}` },
+    { label: '变异系数 (CV)', value: stats.value.cv !== '-' ? fmt(stats.value.cv) + ' %' : '-', icon: 'fas fa-percentage', color: '#2e7d32', detail: `${stats.value.count}个数据点` },
+  )
+  return boxes
+})
+
+onMounted(async () => {
+  const drugName = route.query.drug
+  const projectName = route.query.project
+  if (drugName && projectName) {
+    activeTab.value = projectName
+    defaultDateRange()
+    await loadAnalysis(drugName, projectName, dateFrom.value, dateTo.value)
+    // 如果最近12个月数据不足6条，改为显示最近20条
+    if (historyData.value.length < 6) {
+      dateFrom.value = ''
+      dateTo.value = ''
+      await loadAnalysis(drugName, projectName)
+    }
+    try {
+      const itemsRes = await fetch(`/api/test-items?drugName=${encodeURIComponent(drugName)}`).then(r => r.json())
+      if (itemsRes.success && itemsRes.data.length) {
+        projectTabs.value = [...new Set(itemsRes.data.map(i => i.name))]
+      }
+    } catch {}
+  }
+})
+
+async function loadAnalysis(drugName, projectName, dFrom, dTo) {
+  const res = await fetchAnalysis(drugName, projectName, dFrom, dTo)
+  if (res.success) {
+    const d = res.data
+    currentDrug.value = {
+      name: d.drug.name, category: d.drug.category || '', type: d.drug.type || '',
+      approval: d.drug.approval_number || '', spec: d.drug.spec || '',
+      manufacturer: d.drug.manufacturer || ''
+    }
+    stats.value = d.stats
+    historyData.value = d.history
+    lowerLimit.value = d.lowerLimit
+    upperLimit.value = d.upperLimit
+    chartUnit.value = d.unit || ''
+    controlLimits.value = d.controlLimits || null
+  }
+}
+
+async function applyDateFilter() {
+  const drugName = route.query.drug
+  const projectName = activeTab.value
+  if (drugName && projectName) {
+    await loadAnalysis(drugName, projectName, dateFrom.value || undefined, dateTo.value || undefined)
+  }
+}
+
+async function switchTab(tab) {
+  activeTab.value = tab
+  const drugName = route.query.drug
+  if (drugName) await loadAnalysis(drugName, tab)
+}
+
+function goBack() { router.push('/dashboard') }
+function exportReport() { alert('导出分析报告...') }
+function exportData() { alert('导出数据...') }
+</script>
+
+<style scoped>
+.layout { display: flex; }
+* { margin: 0; padding: 0; box-sizing: border-box; }
+.main-content { margin-left: 240px; flex: 1; min-height: 100vh; background: #f5f7fa; color: #37474f; }
+.content { padding: 25px 30px; }
+.drug-header { background: white; border-radius: 16px; padding: 24px 28px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); margin-bottom: 25px; display: flex; justify-content: space-between; align-items: flex-start; }
+.drug-info h2 { font-size: 22px; color: #1a237e; margin-bottom: 8px; }
+.drug-tags { display: flex; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+.tag { padding: 4px 12px; border-radius: 20px; font-size: 12px; font-weight: 600; }
+.tag.blue { background: #e3f2fd; color: #1565c0; }
+.tag.green { background: #e8f5e9; color: #2e7d32; }
+.tag.orange { background: #fff3e0; color: #ef6c00; }
+.drug-meta { display: flex; gap: 25px; font-size: 13px; color: #78909c; }
+.drug-meta span strong { color: #37474f; }
+.drug-actions { display: flex; gap: 10px; }
+.btn { padding: 10px 20px; border-radius: 10px; font-size: 13px; font-weight: 600; cursor: pointer; border: none; display: flex; align-items: center; gap: 8px; }
+.btn-outline { background: white; border: 1px solid #e0e0e0; color: #546e7a; }
+.project-tabs { display: flex; gap: 8px; margin-bottom: 16px; background: white; padding: 8px; border-radius: 14px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); width: fit-content; flex-wrap: wrap; }
+.project-tab { padding: 10px 20px; border-radius: 10px; font-size: 13px; font-weight: 600; cursor: pointer; color: #78909c; border: none; background: transparent; }
+.project-tab.active { background: linear-gradient(135deg, #1a237e, #3949ab); color: white; }
+.project-tab:hover:not(.active) { background: #f5f5f5; }
+.date-filter { background: white; border-radius: 14px; padding: 14px 20px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); margin-bottom: 20px; display: flex; gap: 16px; align-items: flex-end; }
+.filter-group { display: flex; flex-direction: column; gap: 4px; }
+.filter-group label { font-size: 12px; color: #78909c; font-weight: 600; }
+.filter-group input { padding: 7px 12px; border: 1px solid #e0e0e0; border-radius: 8px; font-size: 13px; outline: none; }
+.chart-section { background: white; border-radius: 16px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); padding: 24px; margin-bottom: 20px; }
+.chart-section h3 { font-size: 16px; color: #1a237e; margin-bottom: 16px; }
+.stats-panel { display: grid; grid-template-columns: repeat(6, 1fr); gap: 20px; margin-bottom: 25px; }
+.stat-box { background: white; border-radius: 16px; padding: 22px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); }
+.stat-box-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px; }
+.stat-box-header h4 { font-size: 14px; color: #78909c; }
+.stat-box-header i { font-size: 20px; color: #1a237e; }
+.stat-value { font-size: 32px; font-weight: 700; }
+.stat-detail { font-size: 12px; color: #90a4ae; margin-top: 8px; }
+.data-table-card { background: white; border-radius: 16px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); overflow: hidden; }
+.data-table-header { padding: 18px 24px; border-bottom: 1px solid #f0f0f0; display: flex; justify-content: space-between; align-items: center; }
+.data-table-header h3 { font-size: 16px; color: #1a237e; }
+table { width: 100%; border-collapse: collapse; }
+th { background: #f8f9fa; padding: 12px 14px; text-align: left; font-size: 12px; color: #78909c; font-weight: 600; }
+td { padding: 12px 14px; font-size: 13px; border-bottom: 1px solid #f5f5f5; }
+tr:hover { background: #fafafa; }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+.status-dot.green { background: #4caf50; }
+.status-dot.orange { background: #ff9800; }
+.status-dot.red { background: #f44336; }
+.oot-badge { display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:700;background:#fff3e0;color:#ef6c00;border:1px solid #ffcc80; }
+.oot-none { color:#cfd8dc; }
+</style>

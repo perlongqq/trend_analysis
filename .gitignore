@@ -1,0 +1,11 @@
+node_modules/
+server/node_modules/
+dist/
+uploads/
+server/config.json
+*.log
+.env
+.DS_Store
+Thumbs.db
+*.swp
+*.swo

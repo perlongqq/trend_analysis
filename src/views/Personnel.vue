@@ -1,0 +1,520 @@
+<template>
+  <div class="layout">
+    <Sidebar />
+    <div class="main-content">
+      <TopBar breadcrumbHtml='首页 / <span>人员管理</span>' />
+      <div class="content">
+        <div class="page-header">
+          <button class="back-btn" @click="$router.push('/dashboard')"><i class="fas fa-arrow-left"></i> 返回</button>
+          <div>
+            <h2 class="page-title">{{ profile.role === '管理员' ? '人员管理' : '个人资料' }}</h2>
+            <p class="page-subtitle">{{ profile.role === '管理员' ? '统一管理人员信息、岗位、权限及在职状态' : '查看和修改您的个人资料' }}</p>
+          </div>
+        </div>
+
+        <!-- 个人资料设置 -->
+        <div class="profile-section">
+          <div class="section-header">
+            <h3><i class="fas fa-user-cog"></i> 个人资料设置</h3>
+          </div>
+          <div class="profile-body">
+            <div class="profile-avatar">
+              <div class="avatar-circle">{{ profile.name ? profile.name.charAt(0) : '?' }}</div>
+              <h4>{{ profile.name || '加载中...' }}</h4>
+              <span class="profile-role" :class="profile.role === '管理员' ? 'admin' : ''">{{ profile.role }}</span>
+            </div>
+            <div class="profile-fields">
+              <div class="form-row">
+                <div class="form-group">
+                  <label>姓名</label>
+                  <input type="text" v-model="profileForm.name">
+                </div>
+                <div class="form-group">
+                  <label>工号（登录名）</label>
+                  <input type="text" :value="profile.username" disabled>
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label>部门</label>
+                  <input type="text" v-model="profileForm.department" placeholder="请填写部门">
+                </div>
+                <div class="form-group">
+                  <label>职位</label>
+                  <input type="text" v-model="profileForm.position" placeholder="请填写职位">
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label>联系电话</label>
+                  <input type="text" v-model="profileForm.phone" placeholder="请填写手机号">
+                </div>
+                <div class="form-group">
+                  <label>邮箱</label>
+                  <input type="email" v-model="profileForm.email" placeholder="请填写邮箱">
+                </div>
+              </div>
+              <div class="form-row">
+                <div class="form-group">
+                  <label>原密码</label>
+                  <input type="password" v-model="passwordForm.oldPassword" placeholder="输入原密码修改密码">
+                </div>
+                <div class="form-group">
+                  <label>新密码</label>
+                  <input type="password" v-model="passwordForm.newPassword" placeholder="输入新密码">
+                </div>
+              </div>
+              <div class="form-actions">
+                <button class="btn-save" @click="saveProfile" :disabled="profileSaving">
+                  <i v-if="profileSaving" class="fas fa-spinner fa-spin"></i>
+                  {{ profileSaving ? '保存中...' : '保存资料' }}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 人员管理列表（仅管理员可见） -->
+        <template v-if="canManagePersonnel">
+          <div class="section-divider"></div>
+
+          <div class="toolbar">
+            <div class="filter-group">
+              <label>部门</label>
+              <select v-model="filters.department" @change="loadData">
+                <option value="">全部部门</option>
+                <option v-for="d in departments" :key="d" :value="d">{{ d }}</option>
+              </select>
+            </div>
+            <div class="filter-group">
+              <label>状态</label>
+              <select v-model="filters.status" @change="loadData">
+                <option value="">全部</option>
+                <option value="1">在职</option>
+                <option value="0">离职</option>
+              </select>
+            </div>
+            <div class="filter-group">
+              <label>搜索</label>
+              <input type="text" v-model="filters.keyword" placeholder="姓名/工号/电话" @keyup.enter="loadData">
+            </div>
+            <button class="tool-btn" @click="loadData"><i class="fas fa-search"></i> 查询</button>
+            <button class="tool-btn primary" @click="openAddDialog"><i class="fas fa-plus"></i> 新增人员</button>
+          </div>
+
+          <div class="table-card">
+            <div class="table-header">
+              <h3><i class="fas fa-users"></i> 人员列表 <span style="font-size:13px;color:#90a4ae;font-weight:400">（共 {{ list.length }} 人）</span></h3>
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th>姓名</th>
+                  <th>工号</th>
+                  <th>部门</th>
+                  <th>职位</th>
+                  <th>联系电话</th>
+                  <th>邮箱</th>
+                  <th>角色</th>
+                  <th>状态</th>
+                  <th>入职日期</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="p in list" :key="p.id">
+                  <td><strong>{{ p.name }}</strong></td>
+                  <td>{{ p.username }}</td>
+                  <td>{{ p.department }}</td>
+                  <td>{{ p.position }}</td>
+                  <td>{{ p.phone }}</td>
+                  <td>{{ p.email }}</td>
+                  <td><span class="role-badge" :class="p.role === '管理员' ? 'admin' : ''">{{ p.role }}</span></td>
+                  <td><span class="status-dot" :class="p.status ? 'green' : 'red'"></span>{{ p.status ? '在职' : '离职' }}</td>
+                  <td>{{ p.entry_date }}</td>
+                  <td>
+                    <button class="action-link" @click="openEditDialog(p)" title="编辑"><i class="fas fa-edit"></i></button>
+                    <button class="action-link" style="color:#ef6c00" @click="handleResetPwd(p)" title="重置密码"><i class="fas fa-key"></i></button>
+                    <button class="action-link danger" @click="handleDelete(p)" title="删除"><i class="fas fa-trash"></i></button>
+                  </td>
+                </tr>
+                <tr v-if="list.length === 0">
+                  <td colspan="10" style="text-align:center;padding:40px;color:#90a4ae">
+                    <i class="fas fa-users" style="font-size:36px;display:block;margin-bottom:12px"></i>
+                    暂无人员数据
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
+      </div>
+    </div>
+  </div>
+
+  <!-- 人员编辑弹窗 -->
+  <div class="modal-overlay" v-if="showDialog" @click.self="closeDialog">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>{{ isEdit ? '编辑人员' : '新增人员' }}</h3>
+        <i class="fas fa-times" @click="closeDialog"></i>
+      </div>
+      <div class="modal-body">
+        <div class="form-row">
+          <div class="form-group">
+            <label>姓名 <span class="required">*</span></label>
+            <input type="text" v-model="form.name" placeholder="请输入姓名">
+          </div>
+          <div class="form-group">
+            <label>工号 <span class="required">*</span></label>
+            <input type="text" v-model="form.username" placeholder="作为登录账号，唯一">
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>部门</label>
+            <input type="text" v-model="form.department" placeholder="如：理化检验科">
+          </div>
+          <div class="form-group">
+            <label>职位</label>
+            <input type="text" v-model="form.position" placeholder="如：中级检验员">
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>联系电话</label>
+            <input type="text" v-model="form.phone" placeholder="手机号码">
+          </div>
+          <div class="form-group">
+            <label>邮箱</label>
+            <input type="email" v-model="form.email" placeholder="邮箱地址">
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>角色</label>
+            <select v-model="form.role">
+              <option value="普通用户">普通用户</option>
+              <option value="数据管理员">数据管理员</option>
+              <option value="管理员">管理员</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>入职日期</label>
+            <input type="date" v-model="form.entryDate">
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>状态</label>
+            <select v-model="form.status">
+              <option :value="1">在职</option>
+              <option :value="0">离职</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn-cancel" @click="closeDialog">取消</button>
+        <button class="btn-save" @click="handleSave" :disabled="saving">
+          <i v-if="saving" class="fas fa-spinner fa-spin"></i>
+          {{ saving ? '保存中...' : '保存' }}
+        </button>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup>
+import { ref, computed, onMounted } from 'vue'
+import Sidebar from '../components/Sidebar.vue'
+import TopBar from '../components/TopBar.vue'
+import { fetchPersonnel, createPersonnel, updatePersonnel, deletePersonnel, fetchDepartments, changePassword, fetchCurrentUser, resetPassword } from '../utils/api.js'
+
+const list = ref([])
+const departments = ref([])
+const filters = ref({ department: '', status: '', keyword: '' })
+const showDialog = ref(false)
+const isEdit = ref(false)
+const saving = ref(false)
+const editingId = ref(null)
+const profileSaving = ref(false)
+
+const form = ref({
+  name: '', username: '', department: '', position: '',
+  phone: '', email: '', role: '普通用户', status: 1, entryDate: ''
+})
+
+// 当前用户信息
+const profile = ref({ name: '', username: '', role: '' })
+const profileForm = ref({ name: '', department: '', position: '', phone: '', email: '' })
+const passwordForm = ref({ oldPassword: '', newPassword: '' })
+
+const isAdmin = computed(() => profile.value.role === '管理员')
+
+const canManagePersonnel = computed(() => {
+  try {
+    const user = JSON.parse(localStorage.getItem('current_user'))
+    return user?.role === '管理员'
+  } catch { return false }
+})
+
+onMounted(async () => {
+  await loadCurrentUser()
+  if (isAdmin.value) {
+    await loadDepartments()
+    await loadData()
+  }
+})
+
+async function loadCurrentUser() {
+  try {
+    const user = JSON.parse(localStorage.getItem('current_user'))
+    if (user) {
+      profile.value = user
+      profileForm.value.name = user.real_name || user.username
+
+      // Try to get detailed info from personnel table
+      const res = await fetchPersonnel({ keyword: user.username })
+      if (res.success && res.data.length) {
+        const p = res.data[0]
+        profileForm.value = {
+          name: p.name,
+          department: p.department || '',
+          position: p.position || '',
+          phone: p.phone || '',
+          email: p.email || ''
+        }
+      }
+    }
+  } catch {}
+}
+
+async function saveProfile() {
+  profileSaving.value = true
+  try {
+    const pForm = profileForm.value
+    const user = profile.value
+
+    const res = await fetchPersonnel({ keyword: user.username })
+    const existingUser = res.success && res.data.length ? res.data[0] : null
+
+    if (existingUser) {
+      await updatePersonnel(existingUser.id, {
+        name: pForm.name, username: user.username,
+        department: pForm.department, position: pForm.position,
+        phone: pForm.phone, email: pForm.email,
+        role: user.role, status: 1, entryDate: ''
+      })
+    } else {
+      await createPersonnel({
+        name: pForm.name, username: user.username,
+        department: pForm.department, position: pForm.position,
+        phone: pForm.phone, email: pForm.email,
+        role: user.role, status: 1, entryDate: ''
+      })
+    }
+
+    // Handle password change
+    const pw = passwordForm.value
+    if (pw.oldPassword && pw.newPassword) {
+      const pwRes = await changePassword(user.username, pw.oldPassword, pw.newPassword)
+      if (pwRes.success) {
+        alert('密码修改成功')
+        passwordForm.value = { oldPassword: '', newPassword: '' }
+      } else {
+        alert(pwRes.message || '密码修改失败')
+        profileSaving.value = false
+        return
+      }
+    }
+
+    alert('资料保存成功')
+  } catch { alert('保存失败') }
+  profileSaving.value = false
+}
+
+async function loadDepartments() {
+  try {
+    const res = await fetchDepartments()
+    if (res.success) departments.value = res.data
+  } catch {}
+}
+
+async function loadData() {
+  try {
+    const params = {}
+    if (filters.value.department) params.department = filters.value.department
+    if (filters.value.status !== '') params.status = filters.value.status
+    if (filters.value.keyword.trim()) params.keyword = filters.value.keyword.trim()
+    const res = await fetchPersonnel(params)
+    if (res.success) list.value = res.data
+  } catch {}
+}
+
+function resetForm() {
+  form.value = { name: '', username: '', department: '', position: '', phone: '', email: '', role: '普通用户', status: 1, entryDate: '' }
+  editingId.value = null
+}
+
+function openAddDialog() {
+  isEdit.value = false
+  resetForm()
+  showDialog.value = true
+}
+
+function openEditDialog(p) {
+  isEdit.value = true
+  editingId.value = p.id
+  form.value = {
+    name: p.name, username: p.username, department: p.department || '',
+    position: p.position || '', phone: p.phone || '', email: p.email || '',
+    role: p.role, status: p.status, entryDate: p.entry_date || ''
+  }
+  showDialog.value = true
+}
+
+function closeDialog() {
+  showDialog.value = false
+}
+
+async function handleSave() {
+  if (!form.value.name.trim()) { alert('请输入姓名'); return }
+  if (!form.value.username.trim()) { alert('请输入工号'); return }
+
+  saving.value = true
+  try {
+    if (isEdit.value) {
+      const res = await updatePersonnel(editingId.value, form.value)
+      if (!res.success) { alert(res.message); saving.value = false; return }
+    } else {
+      const res = await createPersonnel(form.value)
+      if (!res.success) { alert(res.message); saving.value = false; return }
+    }
+    alert(isEdit.value ? '保存成功' : '新增成功')
+    closeDialog()
+    await loadData()
+    await loadDepartments()
+  } catch { alert('操作失败') }
+  saving.value = false
+}
+
+async function handleDelete(p) {
+  if (!confirm(`确定要删除人员「${p.name}」吗？`)) return
+  try {
+    const res = await deletePersonnel(p.id)
+    if (res.success) {
+      alert('已删除')
+      await loadData()
+    }
+  } catch {}
+}
+
+async function handleResetPwd(p) {
+  if (!confirm(`确定要重置「${p.name}」的密码为默认密码 123456 吗？`)) return
+  try {
+    const res = await resetPassword(p.id)
+    if (res.success) alert('密码已重置为 123456')
+    else alert(res.message || '重置失败')
+  } catch { alert('操作失败') }
+}
+</script>
+
+<style scoped>
+.layout { display: flex; }
+* { margin: 0; padding: 0; box-sizing: border-box; }
+.main-content { margin-left: 240px; flex: 1; min-height: 100vh; background: #f5f7fa; color: #37474f; }
+.content { padding: 25px 30px; }
+.page-header { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 20px; }
+.back-btn { padding: 8px 16px; border: 1px solid #e0e0e0; border-radius: 8px; background: white; color: #546e7a; font-size: 13px; cursor: pointer; display: flex; align-items: center; gap: 6px; }
+.back-btn:hover { background: #f5f5f5; color: #1a237e; }
+.page-title { font-size: 20px; font-weight: 700; color: #1a237e; margin-bottom: 5px; }
+.page-subtitle { color: #90a4ae; font-size: 13px; margin-bottom: 0; }
+
+/* Profile Section */
+.profile-section { background: white; border-radius: 16px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); overflow: hidden; }
+.section-header { padding: 18px 24px; border-bottom: 1px solid #f0f0f0; }
+.section-header h3 { font-size: 16px; color: #1a237e; display: flex; align-items: center; gap: 8px; }
+.profile-body { padding: 24px; display: flex; gap: 30px; }
+.profile-avatar { text-align: center; min-width: 120px; }
+.avatar-circle { width: 80px; height: 80px; border-radius: 50%; background: linear-gradient(135deg, #1a237e, #3949ab); color: white; display: flex; align-items: center; justify-content: center; font-size: 32px; font-weight: 700; margin: 0 auto 12px; }
+.profile-avatar h4 { font-size: 16px; color: #37474f; }
+.profile-role { padding: 2px 12px; border-radius: 12px; font-size: 11px; font-weight: 600; background: #e3f2fd; color: #1565c0; }
+.profile-role.admin { background: #fff3e0; color: #ef6c00; }
+.profile-fields { flex: 1; }
+.profile-fields .form-row { display: flex; gap: 16px; margin-bottom: 16px; }
+.profile-fields .form-group { flex: 1; display: flex; flex-direction: column; gap: 5px; }
+.profile-fields .form-group label { font-size: 12px; color: #78909c; font-weight: 600; }
+.profile-fields .form-group input { padding: 9px 12px; border: 1px solid #e0e0e0; border-radius: 8px; font-size: 13px; outline: none; }
+.profile-fields .form-group input:focus { border-color: #1a237e; box-shadow: 0 0 0 3px rgba(26,35,126,0.08); }
+.profile-fields .form-group input:disabled { background: #f5f5f5; color: #90a4ae; }
+.form-actions { margin-top: 8px; display: flex; gap: 10px; }
+
+.section-divider { height: 20px; }
+
+/* Toolbar */
+.toolbar {
+  background: white; border-radius: 14px; padding: 16px 20px;
+  box-shadow: 0 4px 15px rgba(0,0,0,0.05); margin-bottom: 20px;
+  display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap;
+}
+.filter-group { display: flex; flex-direction: column; gap: 4px; }
+.filter-group label { font-size: 12px; color: #78909c; font-weight: 600; }
+.filter-group select, .filter-group input {
+  padding: 8px 12px; border: 1px solid #e0e0e0; border-radius: 8px;
+  font-size: 13px; min-width: 130px; outline: none;
+}
+.tool-btn {
+  padding: 8px 18px; border: 1px solid #e0e0e0; border-radius: 8px;
+  background: white; font-size: 13px; cursor: pointer; font-weight: 600;
+  display: flex; align-items: center; gap: 6px;
+}
+.tool-btn.primary { background: linear-gradient(135deg, #1a237e, #3949ab); color: white; border: none; }
+
+.table-card { background: white; border-radius: 16px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); overflow: hidden; }
+.table-header { padding: 18px 24px; border-bottom: 1px solid #f0f0f0; }
+.table-header h3 { font-size: 16px; color: #1a237e; }
+
+table { width: 100%; border-collapse: collapse; }
+th { background: #f8f9fa; padding: 12px 14px; text-align: left; font-size: 12px; color: #78909c; font-weight: 600; }
+td { padding: 12px 14px; font-size: 13px; border-bottom: 1px solid #f5f5f5; }
+tr:hover { background: #fafafa; }
+
+.role-badge { padding: 2px 10px; border-radius: 12px; font-size: 11px; font-weight: 600; background: #e3f2fd; color: #1565c0; }
+.role-badge.admin { background: #fff3e0; color: #ef6c00; }
+
+.status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+.status-dot.green { background: #4caf50; }
+.status-dot.red { background: #f44336; }
+
+.action-link { background: none; border: none; cursor: pointer; padding: 4px 8px; color: #1565c0; font-size: 14px; }
+.action-link.danger { color: #c62828; }
+
+.btn-save {
+  padding: 9px 24px; border: none; border-radius: 8px;
+  background: linear-gradient(135deg, #1a237e, #3949ab);
+  color: white; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.btn-save:disabled { opacity: 0.7; cursor: not-allowed; }
+
+/* Modal */
+.modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.4); display: flex; align-items: center; justify-content: center; z-index: 200; }
+.modal { background: white; border-radius: 16px; width: 560px; max-height: 80vh; overflow-y: auto; box-shadow: 0 20px 60px rgba(0,0,0,0.2); }
+.modal-header { padding: 20px 24px; border-bottom: 1px solid #f0f0f0; display: flex; justify-content: space-between; align-items: center; }
+.modal-header h3 { font-size: 16px; color: #1a237e; }
+.modal-header i { cursor: pointer; color: #90a4ae; font-size: 18px; }
+.modal-body { padding: 20px 24px; }
+.form-row { display: flex; gap: 16px; margin-bottom: 16px; }
+.form-group { flex: 1; display: flex; flex-direction: column; gap: 5px; }
+.form-group label { font-size: 12px; color: #78909c; font-weight: 600; }
+.form-group .required { color: #c62828; }
+.form-group input, .form-group select {
+  padding: 9px 12px; border: 1px solid #e0e0e0; border-radius: 8px;
+  font-size: 13px; outline: none;
+}
+.form-group input:focus, .form-group select:focus { border-color: #1a237e; box-shadow: 0 0 0 3px rgba(26,35,126,0.08); }
+.modal-footer { padding: 16px 24px; border-top: 1px solid #f0f0f0; display: flex; justify-content: flex-end; gap: 10px; }
+.btn-cancel { padding: 9px 20px; border: 1px solid #e0e0e0; border-radius: 8px; background: white; font-size: 13px; cursor: pointer; }
+.btn-save-md { padding: 9px 20px; border: none; border-radius: 8px; background: linear-gradient(135deg, #1a237e, #3949ab); color: white; font-size: 13px; font-weight: 600; cursor: pointer; }
+.btn-save-md:disabled { opacity: 0.7; cursor: not-allowed; }
+</style>
