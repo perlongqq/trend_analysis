@@ -11,16 +11,24 @@ const PORT = 3001
 app.use(cors())
 app.use(express.json())
 
-const pool = mysql.createPool({
+let dbConfig = {
   host: '172.18.0.2',
   user: 'root',
-  password: 'DT+com5cTxFyqVl1E4rUUQ==',
+  password: '',
   database: 'lab_trend',
   port: 3306,
   charset: 'UTF8MB4_UNICODE_CI',
   waitForConnections: true,
   connectionLimit: 10
-})
+}
+const DB_CONFIG_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'db.config.json')
+try {
+  if (fs.existsSync(DB_CONFIG_PATH)) {
+    const external = JSON.parse(fs.readFileSync(DB_CONFIG_PATH, 'utf-8'))
+    dbConfig = { ...dbConfig, ...external }
+  }
+} catch {}
+const pool = mysql.createPool(dbConfig)
 
 process.on('unhandledRejection', (err) => {
   console.error('Unhandled rejection:', err.message)

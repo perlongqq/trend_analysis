@@ -2,8 +2,11 @@
 # 趋势分析系统管理脚本
 # 用法: ./start.sh {start|stop|restart|restart-backend|restart-frontend|status|monitor}
 
-PROJECT_DIR="/home/web/html/trend_analysis"
+#current_path="${PWD}"
+PROJECT_DIR="${PWD}"
+#PROJECT_DIR="/home/web/html/trend_analysis"
 SERVER_FILE="$PROJECT_DIR/server/server.js"
+DB_CONFIG="$PROJECT_DIR/server/db.config.json"
 MONITOR_PID_FILE="/tmp/trend_monitor.pid"
 LOG_DIR="/var/log/trend"
 mkdir -p "$LOG_DIR"
@@ -16,10 +19,10 @@ detect_mysql() {
     return 1
   fi
   echo "MySQL IP: $MYSQL_IP"
-  if [ -f "$SERVER_FILE" ]; then
-    sed -i "s/host: '172\.[0-9]*\.[0-9]*\.[0-9]*',/host: '$MYSQL_IP',/" "$SERVER_FILE"
+  if [ -f "$DB_CONFIG" ]; then
+    sed -i 's/"host": *"[^"]*"/"host": "'"$MYSQL_IP"'"/' "$DB_CONFIG"
   else
-    echo "错误: 找不到 $SERVER_FILE"
+    echo "错误: 找不到 $DB_CONFIG"
     return 1
   fi
 }
@@ -156,10 +159,10 @@ monitor_loop() {
     fi
     # 周期性检测 MySQL 容器 IP 是否变更
     local current_ip=$(docker inspect mysql --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' 2>/dev/null || echo "")
-    local configured_ip=$(grep -oP "host: '\K[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+" "$SERVER_FILE" 2>/dev/null || echo "")
+    local configured_ip=$(grep -oP '"host": *"\K[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' "$DB_CONFIG" 2>/dev/null || echo "")
     if [ -n "$current_ip" ] && [ -n "$configured_ip" ] && [ "$current_ip" != "$configured_ip" ]; then
       echo "[$(date '+%Y-%m-%d %H:%M:%S')] MySQL IP 已变更 ($configured_ip → $current_ip)，更新配置并重启后端..."
-      sed -i "s/host: '$configured_ip',/host: '$current_ip',/" "$SERVER_FILE"
+      sed -i 's/"host": *"'$configured_ip'"/"host": "'$current_ip'"/' "$DB_CONFIG"
       stop_backend
       sleep 1
       start_backend

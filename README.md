@@ -153,7 +153,7 @@ cd /home/web/html
 # git clone https://github.com/你的仓库/trend_analysis.git
 
 # 进入项目目录
-cd /home/web/html/trend_analysis
+cd /home/web/html/lab_trend
 ```
 
 ### 第六步：初始化数据库
@@ -360,22 +360,23 @@ docker inspect mysql --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}
 编辑数据库配置文件：
 
 ```bash
-# 编辑 server/server.js 文件
-nano /home/web/html/trend_analysis/server/server.js
+# 编辑 server/db.config.json 文件
+nano /home/web/html/trend_analysis/server/db.config.json
 ```
 
 找到以下代码段（约第 11-19 行）：
 
 ```javascript
-const pool = mysql.createPool({
-  host: '172.18.0.4',      # ← 修改为你的 MySQL IP 地址
-  user: 'root',              # ← 修改为你的 MySQL 用户名
-  password: 'DT+com5cTxFyqVl1E4rUUQ==',  # ← 修改为你的 MySQL 密码
-  database: 'lab_trend',
-  port: 3306,
-  waitForConnections: true,
-  connectionLimit: 10
-})
+{
+  "host": "172.18.0.2",
+  "user": "root",
+  "password": "DT+com5cTxFyqVl1E4rUUQ==",
+  "database": "lab_trend",
+  "port": 3306,
+  "charset": "UTF8MB4_UNICODE_CI",
+  "waitForConnections": true,
+  "connectionLimit": 10
+}
 ```
 
 修改后按 `Ctrl+X`，然后 `Y`，然后 `Enter` 保存退出。
