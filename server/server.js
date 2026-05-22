@@ -948,11 +948,74 @@ app.get('/api/drug-names', async (req, res) => {
   }
 })
 
+// === Drug Import / Export ===
+
+const dataUpload = multer({ dest: path.join(__dirname, '../uploads/data') })
+
+app.get('/api/drugs/export', async (req, res) => {
+  try {
+    const [rows] = await pool.execute('SELECT * FROM drugs ORDER BY id ASC')
+    const header = ['品种名称', '分类', '类型', '批准文号', '规格', '生产企业']
+    const body = rows.map(d => [d.name, d.category || '', d.type || '', d.approval_number || '', d.spec || '', d.manufacturer || ''])
+    const ws = XLSX.utils.aoa_to_sheet([header, ...body])
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, ws, '品种')
+    ws['!cols'] = [{ wch: 24 }, { wch: 16 }, { wch: 16 }, { wch: 24 }, { wch: 12 }, { wch: 30 }]
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' })
+    const fileName = encodeURIComponent('品种数据.xlsx')
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${fileName}`)
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    res.send(buf)
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.post('/api/drugs/import', dataUpload.single('file'), async (req, res) => {
+  try {
+    const wb = XLSX.readFile(req.file.path)
+    const ws = wb.Sheets[wb.SheetNames[0]]
+    const rows = XLSX.utils.sheet_to_json(ws, { header: 1 })
+    if (rows.length < 2) return res.json({ success: false, message: '文件数据不足' })
+    let added = 0, updated = 0
+    const errors = []
+    for (let i = 1; i < rows.length; i++) {
+      const row = rows[i]
+      if (!row || !row[0]) continue
+      const name = String(row[0]).trim()
+      if (!name) continue
+      try {
+        const category = row[1] ? String(row[1]).trim() : null
+        const type = row[2] ? String(row[2]).trim() : null
+        const approvalNumber = row[3] ? String(row[3]).trim() : null
+        const spec = row[4] ? String(row[4]).trim() : null
+        const manufacturer = row[5] ? String(row[5]).trim() : null
+        const [exist] = await pool.execute('SELECT id FROM drugs WHERE name = ?', [name])
+        if (exist.length) {
+          await pool.execute('UPDATE drugs SET category=?, type=?, approval_number=?, spec=?, manufacturer=? WHERE id=?',
+            [category, type, approvalNumber, spec, manufacturer, exist[0].id])
+          updated++
+        } else {
+          await pool.execute('INSERT INTO drugs (name, category, type, approval_number, spec, manufacturer) VALUES (?,?,?,?,?,?)',
+            [name, category, type, approvalNumber, spec, manufacturer])
+          added++
+        }
+      } catch (e) {
+        errors.push(`第 ${i} 行「${row[0]}」: ${e.message}`)
+      }
+    }
+    try { fs.unlinkSync(req.file.path) } catch {}
+    let msg = `新增 ${added} 条，更新 ${updated} 条`
+    if (errors.length) msg += `，${errors.length} 条失败`
+    res.json({ success: true, message: msg, errors })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
 // === Data Import API ===
 
 import XLSX from 'xlsx'
-
-const dataUpload = multer({ dest: path.join(__dirname, '../uploads/data') })
 
 function parseRange(str) {
   if (!str) return {}

@@ -340,11 +340,11 @@ EXIT
 
 ```bash
 # 安装前端依赖（在项目根目录）
-cd /home/web/html/trend_analysis
+cd /home/web/html/lab_trend
 npm install
 
 # 安装后端依赖
-cd /home/web/html/trend_analysis/server
+cd /home/web/html/lab_trend/server
 npm install
 ```
 
@@ -361,7 +361,7 @@ docker inspect mysql --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}
 
 ```bash
 # 编辑 server/db.config.json 文件
-nano /home/web/html/trend_analysis/server/db.config.json
+nano /home/web/html/lab_trend/server/db.config.json
 ```
 
 找到以下代码段（约第 11-19 行）：
@@ -370,7 +370,7 @@ nano /home/web/html/trend_analysis/server/db.config.json
 {
   "host": "172.18.0.2",
   "user": "root",
-  "password": "DT+com5cTxFyqVl1E4rUUQ==",
+  "password": "你的密码",
   "database": "lab_trend",
   "port": 3306,
   "charset": "UTF8MB4_UNICODE_CI",
@@ -661,7 +661,6 @@ trend_analysis/
 | 用户名 | 密码 | 角色 | 说明 |
 |--------|------|------|------|
 | admin | admin123 | 管理员 | 系统管理员，拥有全部权限 |
-| test01 | 123456 | 普通用户 | 普通检验员 |
 
 
 ---

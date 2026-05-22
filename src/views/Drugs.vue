@@ -26,7 +26,11 @@
           </div>
           <button class="tool-btn" @click="loadData"><i class="fas fa-search"></i> 查询</button>
           <button class="tool-btn primary" @click="openAddDialog"><i class="fas fa-plus"></i> 新增品种</button>
+          <button class="tool-btn export-btn" @click="handleExport"><i class="fas fa-file-excel"></i> 导出Excel</button>
+          <button class="tool-btn import-btn" @click="$refs.importInput.click()"><i class="fas fa-file-upload"></i> 导入Excel</button>
+          <input type="file" ref="importInput" accept=".xlsx,.xls,.csv" @change="handleImport" hidden>
         </div>
+        <div class="result-msg" v-if="importMsg" :class="importOk ? 'success' : 'error'">{{ importMsg }}</div>
 
         <div class="table-card">
           <div class="table-header">
@@ -174,6 +178,8 @@ import { fetchDrugs, createDrug, updateDrug, deleteDrug, fetchDrugCategories, cr
 const list = ref([])
 const categories = ref([])
 const catList = ref([])
+const importMsg = ref('')
+const importOk = ref(false)
 const newCatName = ref('')
 const editingCatId = ref(null)
 const editingCatName = ref('')
@@ -290,6 +296,53 @@ async function handleDelete(d) {
   } catch {}
 }
 
+async function handleExport() {
+  try {
+    const res = await fetch('/api/drugs/export')
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}))
+      return alert('导出失败: ' + (err.message || res.statusText))
+    }
+    const blob = await res.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = '品种数据.xlsx'
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+  } catch { alert('导出失败') }
+}
+
+async function handleImport(e) {
+  const file = e.target.files[0]
+  if (!file) return
+  const fd = new FormData()
+  fd.append('file', file)
+  importMsg.value = '导入中...'
+  importOk.value = true
+  try {
+    const r = await fetch('/api/drugs/import', { method: 'POST', body: fd })
+    const d = await r.json()
+    if (d.success) {
+      importMsg.value = d.message
+      importOk.value = true
+      if (d.errors && d.errors.length) {
+        importMsg.value += '，部分行导入失败'
+      }
+      await loadData()
+    } else {
+      importMsg.value = d.message
+      importOk.value = false
+    }
+  } catch {
+    importMsg.value = '导入失败（网络/服务异常）'
+    importOk.value = false
+  }
+  e.target.value = ''
+}
+
 async function addCategory() {
   if (!newCatName.value.trim()) return
   const res = await createCategory(newCatName.value.trim())
@@ -350,6 +403,14 @@ async function handleDeleteCategory(cat) {
   display: flex; align-items: center; gap: 6px;
 }
 .tool-btn.primary { background: linear-gradient(135deg, #1a237e, #3949ab); color: white; border: none; }
+.tool-btn.export-btn { background: #e8f5e9; border-color: #81c784; color: #2e7d32; }
+.tool-btn.export-btn:hover { background: #c8e6c9; }
+.tool-btn.import-btn { background: #e3f2fd; border-color: #64b5f6; color: #1565c0; }
+.tool-btn.import-btn:hover { background: #bbdefb; }
+
+.result-msg { padding: 12px 18px; border-radius: 10px; font-size: 13px; font-weight: 600; margin-bottom: 20px; }
+.result-msg.success { background: #e8f5e9; color: #2e7d32; }
+.result-msg.error { background: #ffebee; color: #c62828; }
 
 .table-card { background: white; border-radius: 16px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); overflow: hidden; }
 .table-header { padding: 18px 24px; border-bottom: 1px solid #f0f0f0; display: flex; justify-content: space-between; align-items: center; }
