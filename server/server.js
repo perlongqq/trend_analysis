@@ -979,6 +979,7 @@ app.post('/api/drugs/import', dataUpload.single('file'), async (req, res) => {
     if (rows.length < 2) return res.json({ success: false, message: '文件数据不足' })
     let added = 0, updated = 0
     const errors = []
+    const seenCats = new Set()
     for (let i = 1; i < rows.length; i++) {
       const row = rows[i]
       if (!row || !row[0]) continue
@@ -986,6 +987,10 @@ app.post('/api/drugs/import', dataUpload.single('file'), async (req, res) => {
       if (!name) continue
       try {
         const category = row[1] ? String(row[1]).trim() : null
+        if (category && !seenCats.has(category)) {
+          seenCats.add(category)
+          try { await pool.execute('INSERT IGNORE INTO categories (name) VALUES (?)', [category]) } catch {}
+        }
         const type = row[2] ? String(row[2]).trim() : null
         const approvalNumber = row[3] ? String(row[3]).trim() : null
         const spec = row[4] ? String(row[4]).trim() : null
