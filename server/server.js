@@ -995,11 +995,22 @@ app.post('/api/drugs/import', dataUpload.single('file'), async (req, res) => {
         const approvalNumber = row[3] ? String(row[3]).trim() : null
         const spec = row[4] ? String(row[4]).trim() : null
         const manufacturer = row[5] ? String(row[5]).trim() : null
-        const [exist] = await pool.execute('SELECT id FROM drugs WHERE name = ?', [name])
+        const [exist] = await pool.execute(
+          'SELECT * FROM drugs WHERE name = ? AND (spec = ? OR (spec IS NULL AND ? IS NULL))',
+          [name, spec, spec])
         if (exist.length) {
-          await pool.execute('UPDATE drugs SET category=?, type=?, approval_number=?, spec=?, manufacturer=? WHERE id=?',
-            [category, type, approvalNumber, spec, manufacturer, exist[0].id])
-          updated++
+          const e = exist[0]
+          const same = (e.category || null) === (category || null) &&
+                       (e.type || null) === (type || null) &&
+                       (e.approval_number || null) === (approvalNumber || null) &&
+                       (e.manufacturer || null) === (manufacturer || null)
+          if (same) {
+            // 信息完全相同，跳过
+          } else {
+            await pool.execute('UPDATE drugs SET category=?, type=?, approval_number=?, spec=?, manufacturer=? WHERE id=?',
+              [category, type, approvalNumber, spec, manufacturer, e.id])
+            updated++
+          }
         } else {
           await pool.execute('INSERT INTO drugs (name, category, type, approval_number, spec, manufacturer) VALUES (?,?,?,?,?,?)',
             [name, category, type, approvalNumber, spec, manufacturer])
