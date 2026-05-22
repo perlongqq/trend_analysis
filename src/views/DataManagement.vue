@@ -50,6 +50,7 @@
           </div>
           <button class="tool-btn" @click="loadData"><i class="fas fa-search"></i> 查询</button>
           <button class="tool-btn validate-btn" @click="validateData" :disabled="validating"><i class="fas fa-check-double"></i> {{ validating ? '校验中...' : '校验数据是否合格' }}</button>
+          <button class="tool-btn export-btn" @click="exportData" :disabled="!filterDrugId || exporting"><i class="fas fa-file-excel"></i> {{ exporting ? '导出中...' : '导出Excel' }}</button>
         </div>
 
           <div class="table-card">
@@ -157,12 +158,13 @@
             <table>
               <thead><tr><th>批号</th><th>报告书编号</th><th>报告日期</th><th>检验项目1</th><th>检验项目2</th><th>...</th></tr></thead>
               <tbody>
+                <tr style="background:#fff8e1"><td></td><td></td><td></td><td>≥98%</td><td>95%～105%</td><td>...</td></tr>
                 <tr><td>AMX20260501</td><td>BG2026-001</td><td>20260510</td><td>98.5</td><td>0.85</td><td>...</td></tr>
                 <tr><td>AMX20260415</td><td>BG2026-002</td><td>20260425</td><td>97.2</td><td>0.92</td><td>...</td></tr>
               </tbody>
             </table>
           </div>
-          <p>第一行为检验项目表头，第一列为批号，第二列为报告书编号，第三列为报告日期（YYYYMMDD），后续列为检验结果</p>
+          <p>第一行为检验项目表头，第二行为该品种对应项目的标准范围（支持 ≥、≤、～/～ 格式），从第三行开始为检验数据。第一列为批号，第二列为报告书编号，第三列为报告日期（YYYYMMDD）</p>
         </div>
 
         <div class="upload-card">
@@ -196,6 +198,11 @@
               <button class="btn-save" @click="handleImport" :disabled="importing || !hasValidFiles">{{ importing ? '导入中...' : '开始导入' }}</button>
             </div>
           </div>
+        </div>
+
+        <div class="result-msg" v-if="importResultMsg" :class="importResultOk ? 'success' : 'error'">{{ importResultMsg }}</div>
+        <div class="result-details" :class="importResultOk ? 'success' : 'error'" v-if="importResultDetails.length">
+          <div v-for="(line, idx) in importResultDetails" :key="idx" :class="line.startsWith('  └') ? 'detail-line' : 'file-line'">{{ line }}</div>
         </div>
 
         <div class="table-card" style="margin-top:20px">
@@ -269,6 +276,9 @@ const importing = ref(false)
 const resultMsg = ref('')
 const resultOk = ref(false)
 const resultDetails = ref([])
+const importResultMsg = ref('')
+const importResultOk = ref(false)
+const importResultDetails = ref([])
 const filterDrugId = ref('')
 const filterCategory = ref('')
 const filterTestItemId = ref('')
@@ -278,6 +288,7 @@ const selectedIds = ref(new Set())
 const years = ref([])
 const categories = ref([])
 const validating = ref(false)
+const exporting = ref(false)
 
 const filteredBrowseDrugs = computed(() => {
   if (!filterCategory.value) return drugs.value
@@ -516,13 +527,13 @@ function removeFile(idx) {
 
 function clearFiles() {
   selectedFiles.value = []
-  resultMsg.value = ''
+  importResultMsg.value = ''
 }
 
 async function handleImport() {
   const valid = selectedFiles.value.filter(sf => sf.drugId)
   if (valid.length === 0) { alert('请为至少一个文件选择品种'); return }
-  importing.value = true; resultMsg.value = ''
+  importing.value = true; importResultMsg.value = ''
   let successCount = 0; let failCount = 0; const details = []
   for (const sf of valid) {
     const fd = new FormData()
@@ -541,9 +552,9 @@ async function handleImport() {
       }
     } catch { failCount++; details.push(`${sf.file.name}: 导入失败（网络/服务异常）`) }
   }
-  resultMsg.value = `成功 ${successCount} 个文件，失败 ${failCount} 个文件`
-  resultOk.value = failCount === 0
-  resultDetails.value = details
+  importResultMsg.value = `成功 ${successCount} 个文件，失败 ${failCount} 个文件`
+  importResultOk.value = failCount === 0
+  importResultDetails.value = details
   if (successCount > 0) { clearFiles(); await loadImports(); await loadData() }
   importing.value = false
 }
@@ -631,6 +642,34 @@ async function validateData() {
   }
   validating.value = false
 }
+
+async function exportData() {
+  if (!filterDrugId.value) { alert('请先选择品种'); return }
+  exporting.value = true
+  try {
+    const res = await fetch(`/api/test-data/export?drugId=${filterDrugId.value}`)
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({}))
+      alert(d.message || '导出失败')
+      return
+    }
+    const blob = await res.blob()
+    const disposition = res.headers.get('Content-Disposition') || ''
+    const match = disposition.match(/filename\*?=(?:UTF-8'')?([^;\s]+)/)
+    const fileName = match ? decodeURIComponent(match[1]) : '导出数据.xlsx'
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = fileName
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+  } catch (e) {
+    alert('导出失败: ' + (e.message || '未知错误'))
+  }
+  exporting.value = false
+}
 </script>
 
 <style scoped>
@@ -709,6 +748,9 @@ async function validateData() {
 .tool-btn:hover { border-color: #1a237e; color: #1a237e; }
 .validate-btn { background: #fff3e0; border-color: #ffb74d; color: #ef6c00; }
 .validate-btn:hover { background: #ffe0b2; }
+.export-btn { background: #e8f5e9; border-color: #81c784; color: #2e7d32; }
+.export-btn:hover { background: #c8e6c9; }
+.export-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .table-card { background: white; border-radius: 16px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); overflow: hidden; }
 .table-header { padding: 18px 24px; border-bottom: 1px solid #f0f0f0; display: flex; justify-content: space-between; align-items: center; }

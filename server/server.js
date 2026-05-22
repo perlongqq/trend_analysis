@@ -244,7 +244,7 @@ app.put('/api/test-data/:id', async (req, res) => {
     const { batch_number, report_number, test_date, result, tester, instrument, status, oot } = req.body
     await pool.execute(
       'UPDATE test_data SET batch_number=?, report_number=?, test_date=?, result=?, tester=?, instrument=?, status=?, oot=? WHERE id=?',
-      [batch_number, report_number, test_date, result, tester, instrument, status, oot ?? 0, req.params.id]
+      [batch_number, report_number, test_date, result, tester, instrument ?? null, status, oot ?? 0, req.params.id]
     )
     res.json({ success: true })
   } catch (error) {
@@ -946,15 +946,36 @@ import XLSX from 'xlsx'
 
 const dataUpload = multer({ dest: path.join(__dirname, '../uploads/data') })
 
+function parseRange(str) {
+  if (!str) return {}
+  const s = String(str).trim()
+  const m1 = s.match(/^([\d.-]+)\s*[～~]\s*([\d.-]+)/)
+  if (m1) return { lower_limit: m1[1], upper_limit: m1[2] }
+  const m2 = s.match(/^≥\s*([\d.-]+)/)
+  if (m2) return { lower_limit: m2[1] }
+  const m3 = s.match(/^≤\s*([\d.-]+)/)
+  if (m3) return { upper_limit: m3[1] }
+  return {}
+}
+
 app.post('/api/data/import', dataUpload.single('file'), async (req, res) => {
   try {
     const wb = XLSX.readFile(req.file.path)
     const ws = wb.Sheets[wb.SheetNames[0]]
     const rows = XLSX.utils.sheet_to_json(ws, { header: 1 })
-    if (rows.length < 2) return res.json({ success: false, message: '文件数据不足' })
+    if (rows.length < 3) return res.json({ success: false, message: '文件数据不足，需要至少3行（表头行、标准范围行、数据行）' })
     const headers = rows[0]
     const itemNames = headers.slice(3).filter(h => h)
     if (!itemNames.length) return res.json({ success: false, message: '未找到检验项目列' })
+    const rangeRow = rows[1] || []
+    const rangeMap = {}
+    for (let j = 0; j < itemNames.length; j++) {
+      const val = rangeRow[j + 3]
+      if (val !== undefined && val !== null && val !== '') {
+        const parsed = parseRange(String(val).trim())
+        if (Object.keys(parsed).length) rangeMap[itemNames[j]] = parsed
+      }
+    }
     let importCount = 0
     const errors = []
     const conn = await pool.getConnection()
@@ -962,19 +983,32 @@ app.post('/api/data/import', dataUpload.single('file'), async (req, res) => {
       const itemMap = {}
       const drugId = req.body.drugId || null
       for (const name of itemNames) {
-        let [existing] = await conn.execute('SELECT id FROM test_items WHERE name = ? AND drug_id IS NULL', [name])
+        let [existing] = await conn.execute('SELECT id, lower_limit, upper_limit FROM test_items WHERE name = ? AND drug_id IS NULL', [name])
         if (!existing.length && drugId) {
-          let [r] = await conn.execute('SELECT id FROM test_items WHERE name = ? AND drug_id = ?', [name, drugId])
+          let [r] = await conn.execute('SELECT id, lower_limit, upper_limit FROM test_items WHERE name = ? AND drug_id = ?', [name, drugId])
           existing = r
         }
         if (existing.length) {
           itemMap[name] = existing[0].id
+          const range = rangeMap[name]
+          if (range) {
+            const sets = []
+            const vals = []
+            if (range.lower_limit !== undefined) { sets.push('lower_limit = ?'); vals.push(range.lower_limit) }
+            if (range.upper_limit !== undefined) { sets.push('upper_limit = ?'); vals.push(range.upper_limit) }
+            if (sets.length) {
+              vals.push(existing[0].id)
+              await conn.execute(`UPDATE test_items SET ${sets.join(', ')} WHERE id = ?`, vals)
+            }
+          }
         } else {
-          const [r] = await conn.execute('INSERT INTO test_items (name, drug_id) VALUES (?, ?)', [name, drugId])
+          const range = rangeMap[name] || {}
+          const [r] = await conn.execute('INSERT INTO test_items (name, drug_id, lower_limit, upper_limit) VALUES (?, ?, ?, ?)',
+            [name, drugId, range.lower_limit || null, range.upper_limit || null])
           itemMap[name] = r.insertId
         }
       }
-      for (let i = 1; i < rows.length; i++) {
+      for (let i = 2; i < rows.length; i++) {
         const row = rows[i]
         if (!row || !row[0]) continue
         const batch = String(row[0]).trim()
@@ -1003,8 +1037,8 @@ app.post('/api/data/import', dataUpload.single('file'), async (req, res) => {
           }
         }
       }
-      await conn.execute('INSERT INTO data_imports (filename, total_rows, batch_count) VALUES (?,?,?)', [req.file.originalname, importCount, rows.length - 1])
-      let msg = `成功导入 ${importCount} 条数据（${rows.length - 1} 批次）`
+      await conn.execute('INSERT INTO data_imports (filename, total_rows, batch_count) VALUES (?,?,?)', [req.file.originalname, importCount, rows.length - 2])
+      let msg = `成功导入 ${importCount} 条数据（${rows.length - 2} 批次）`
       if (errors.length) msg += `，${errors.length} 条失败`
       res.json({ success: true, message: msg, errors })
     } finally { conn.release(); try { fs.unlinkSync(req.file.path) } catch {} }
@@ -1285,6 +1319,103 @@ app.post('/api/test-data/validate', async (req, res) => {
     }
 
     res.json({ success: true, message: `校验完成：合格 ${passCount} 条，不合格 ${failCount} 条，OOT ${ootCount} 条` })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 按品种导出 Excel
+app.get('/api/test-data/export', async (req, res) => {
+  try {
+    const { drugId } = req.query
+    if (!drugId) return res.status(400).json({ success: false, message: '请选择品种' })
+
+    const [drugRows] = await pool.execute('SELECT * FROM drugs WHERE id = ?', [drugId])
+    if (!drugRows.length) return res.status(404).json({ success: false, message: '品种不存在' })
+    const drug = drugRows[0]
+
+    const [items] = await pool.execute('SELECT * FROM test_items WHERE drug_id = ? ORDER BY id ASC', [drugId])
+
+    const [dataRows] = await pool.execute(`
+      SELECT td.batch_number, td.report_number, td.test_date, td.result,
+             ti.name as item_name, ti.unit, ti.lower_limit, ti.upper_limit
+      FROM test_data td
+      JOIN test_items ti ON td.test_item_id = ti.id
+      WHERE td.drug_id = ?
+      ORDER BY td.test_date DESC, td.batch_number ASC, ti.id ASC
+    `, [drugId])
+
+    const itemNames = items.map(i => i.name)
+    const batchMap = new Map()
+    for (const row of dataRows) {
+      if (!batchMap.has(row.batch_number)) {
+        batchMap.set(row.batch_number, {
+          batch_number: row.batch_number,
+          report_number: row.report_number || '',
+          test_date: row.test_date || '',
+          results: {}
+        })
+      }
+      const entry = batchMap.get(row.batch_number)
+      entry.results[row.item_name] = row.result
+    }
+
+    const fmtDate = (d) => {
+      if (!d) return ''
+      if (typeof d === 'string') return d.slice(0, 10)
+      try { const dt = new Date(d); if (isNaN(dt.getTime())) return String(d); return `${dt.getFullYear()}-${String(dt.getMonth()+1).padStart(2,'0')}-${String(dt.getDate()).padStart(2,'0')}` }
+      catch { return String(d) }
+    }
+
+    const headerRow = ['批号', '报告书编号', '报告日期', ...itemNames]
+    const rangeRow = ['', '', '', ...items.map(item => {
+      const lo = item.lower_limit
+      const hi = item.upper_limit
+      const u = item.unit || ''
+      if (lo && hi) return `${lo}${u}~${hi}${u}`
+      if (lo) return `≥${lo}${u}`
+      if (hi) return `≤${hi}${u}`
+      return ''
+    })]
+
+    const bodyRows = []
+    for (const [, entry] of batchMap) {
+      const row = [
+        entry.batch_number,
+        entry.report_number,
+        fmtDate(entry.test_date),
+        ...itemNames.map(name => {
+          const val = entry.results[name]
+          if (val === undefined || val === null) return ''
+          const item = items.find(i => i.name === name)
+          if (item && item.unit === '%') {
+            const n = parseFloat(val)
+            return isNaN(n) ? val : String(parseFloat((n * 100).toFixed(10))) + '%'
+          }
+          return val
+        })
+      ]
+      bodyRows.push(row)
+    }
+
+    const wsData = [headerRow, rangeRow, ...bodyRows]
+    const ws = XLSX.utils.aoa_to_sheet(wsData)
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, ws, '检验数据')
+
+    ws['!cols'] = [
+      { wch: 22 }, { wch: 22 }, { wch: 14 },
+      ...itemNames.map(() => ({ wch: 14 }))
+    ]
+
+    const now = new Date()
+    const dateStr = `${now.getFullYear()}${String(now.getMonth()+1).padStart(2,'0')}${String(now.getDate()).padStart(2,'0')}`
+    const fileName = [drug.category || '未分类', drug.name, drug.spec, dateStr].filter(Boolean).join('-') + '.xlsx'
+
+    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' })
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`)
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    res.send(buffer)
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
   }
