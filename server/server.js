@@ -752,7 +752,13 @@ app.get('/api/test-items', async (req, res) => {
     }
     sql += ' ORDER BY ti.id ASC'
     const [rows] = await pool.execute(sql, params)
-    res.json({ success: true, data: rows })
+    const seen = new Set()
+    const data = rows.filter(r => {
+      if (seen.has(r.name)) return false
+      seen.add(r.name)
+      return true
+    })
+    res.json({ success: true, data })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
   }
