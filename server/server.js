@@ -210,7 +210,7 @@ app.get('/api/test-data/manage', async (req, res) => {
     if (drugId) { sql += ' AND td.drug_id = ?'; params.push(drugId) }
     if (testItemId) { sql += ' AND td.test_item_id = ?'; params.push(testItemId) }
     if (year) { sql += ' AND YEAR(td.test_date) = ?'; params.push(year) }
-    sql += ' ORDER BY td.test_date DESC, td.id DESC LIMIT 1000'
+    sql += ' ORDER BY td.test_date DESC, td.id DESC'
 
     const [rows] = await pool.execute(sql, params)
     const fmtDate = (d) => {

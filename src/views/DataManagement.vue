@@ -106,6 +106,10 @@
               <span :class="{ disabled: currentPage <= 1 }" @click="goPage(currentPage - 1)">上一页</span>
               <span v-for="p in pageNumbers" :key="p" :class="{ active: p === currentPage }" @click="p !== '...' && goPage(p)">{{ p }}</span>
               <span :class="{ disabled: currentPage >= totalPages }" @click="goPage(currentPage + 1)">下一页</span>
+              <span class="jump-wrap">
+                <input type="number" v-model.number="jumpPage" min="1" :max="totalPages" class="jump-input" @keyup.enter="goToPage">
+                <button class="jump-btn" @click="goToPage">跳转</button>
+              </span>
             </div>
           </div>
         </div>
@@ -286,6 +290,7 @@ const filterTestItemOptions = ref([])
 const filterYear = ref('')
 const selectedIds = ref(new Set())
 const years = ref([])
+const jumpPage = ref(1)
 const categories = ref([])
 const validating = ref(false)
 const exporting = ref(false)
@@ -365,6 +370,11 @@ const pageNumbers = computed(() => {
 function goPage(p) {
   if (p < 1 || p > totalPages.value) return
   currentPage.value = p
+}
+
+function goToPage() {
+  const p = jumpPage.value
+  if (p >= 1 && p <= totalPages.value) currentPage.value = p
 }
 
 // 手动录入
@@ -770,6 +780,10 @@ async function exportData() {
 .pagination span { padding: 5px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; border: 1px solid #e0e0e0; color: #546e7a; }
 .pagination span.active { background: #1a237e; color: white; border-color: #1a237e; }
 .pagination span.disabled { opacity: 0.4; cursor: not-allowed; }
+.jump-wrap { display: inline-flex; align-items: center; gap: 4px; border: none !important; padding: 0 !important; }
+.jump-input { width: 48px; padding: 4px 6px; border: 1px solid #e0e0e0; border-radius: 4px; font-size: 12px; text-align: center; outline: none; }
+.jump-input:focus { border-color: #1a237e; }
+.jump-btn { padding: 4px 8px; border: 1px solid #1a237e; border-radius: 4px; background: #1a237e; color: white; font-size: 11px; cursor: pointer; }
 table { width: 100%; border-collapse: collapse; }
 th { background: #f8f9fa; padding: 12px 14px; text-align: left; font-size: 12px; color: #78909c; font-weight: 600; }
 td { padding: 12px 14px; font-size: 13px; border-bottom: 1px solid #f5f5f5; }

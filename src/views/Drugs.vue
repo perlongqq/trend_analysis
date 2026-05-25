@@ -83,6 +83,10 @@
             <span :class="{ disabled: currentPage <= 1 }" @click="goPage(currentPage - 1)">上一页</span>
             <span v-for="p in pageNumbers" :key="p" :class="{ active: p === currentPage }" @click="p !== '...' && goPage(p)">{{ p }}</span>
             <span :class="{ disabled: currentPage >= totalPages }" @click="goPage(currentPage + 1)">下一页</span>
+            <span class="jump-wrap">
+              <input type="number" v-model.number="jumpPage" min="1" :max="totalPages" class="jump-input" @keyup.enter="goToPage">
+              <button class="jump-btn" @click="goToPage">跳转</button>
+            </span>
           </div>
         </div>
 
@@ -195,6 +199,7 @@ const form = ref({
 })
 const pageSize = ref(10)
 const currentPage = ref(1)
+const jumpPage = ref(1)
 
 const totalPages = computed(() => Math.max(1, Math.ceil(list.value.length / pageSize.value)))
 
@@ -215,6 +220,7 @@ const pageNumbers = computed(() => {
 })
 
 function goPage(p) { if (p >= 1 && p <= totalPages.value) currentPage.value = p }
+function goToPage() { const p = jumpPage.value; if (p >= 1 && p <= totalPages.value) currentPage.value = p }
 
 onMounted(async () => {
   await loadCategories()
@@ -421,6 +427,10 @@ async function handleDeleteCategory(cat) {
 .pagination span { padding: 5px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; border: 1px solid #e0e0e0; color: #546e7a; }
 .pagination span.active { background: #1a237e; color: white; border-color: #1a237e; }
 .pagination span.disabled { opacity: 0.4; cursor: not-allowed; }
+.jump-wrap { display: inline-flex; align-items: center; gap: 4px; border: none !important; padding: 0 !important; }
+.jump-input { width: 48px; padding: 4px 6px; border: 1px solid #e0e0e0; border-radius: 4px; font-size: 12px; text-align: center; outline: none; }
+.jump-input:focus { border-color: #1a237e; }
+.jump-btn { padding: 4px 8px; border: 1px solid #1a237e; border-radius: 4px; background: #1a237e; color: white; font-size: 11px; cursor: pointer; }
 
 .category-card { background: white; border-radius: 16px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); padding: 20px; margin-top: 20px; }
 .category-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 10px; }
