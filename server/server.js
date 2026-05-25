@@ -1113,7 +1113,14 @@ app.post('/api/data/import', dataUpload.single('file'), async (req, res) => {
           const result = row[j + 3]
           if (result === undefined || result === null || result === '') continue
           try {
-            const resultStr = typeof result === 'number' ? String(parseFloat(result.toFixed(10))) : String(result).trim()
+            let resultStr
+            if (typeof result === 'number') {
+              resultStr = String(parseFloat(result.toFixed(10)))
+            } else {
+              resultStr = String(result).trim()
+              const pctMatch = resultStr.match(/^(-?[\d.]+)\s*%$/)
+              if (pctMatch) resultStr = String(parseFloat(pctMatch[1]) / 100)
+            }
             await conn.execute(
               'INSERT INTO test_data (drug_id, test_item_id, batch_number, report_number, test_date, result, tester, status) VALUES (?, ?, ?, ?, ?, ?, ?, \'pass\')',
               [drugId, itemMap[itemNames[j]], batch, reportNo, reportDate, resultStr, 'admin']
@@ -1509,6 +1516,22 @@ app.get('/api/test-data/export', async (req, res) => {
   }
 })
 
+async function fixGarbledFilenames() {
+  try {
+    const [rows] = await pool.execute('SELECT id, filename FROM data_imports')
+    let count = 0
+    for (const row of rows) {
+      if (/[\x80-\xff]/.test(row.filename) && !/[\u4e00-\u9fff]/.test(row.filename)) {
+        const fixed = Buffer.from(row.filename, 'latin1').toString('utf8')
+        await pool.execute('UPDATE data_imports SET filename = ? WHERE id = ?', [fixed, row.id])
+        count++
+      }
+    }
+    if (count) console.log(`Fixed ${count} garbled import filenames`)
+  } catch (e) { /* skip if table doesn't exist */ }
+}
+fixGarbledFilenames()
+
 app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`)
 })
@@ -1516,9 +1539,6 @@ app.listen(PORT, () => {
 app.get('/api/data/imports', async (req, res) => {
   try {
     const [rows] = await pool.execute('SELECT * FROM data_imports ORDER BY created_at DESC')
-    for (const row of rows) {
-      try { row.filename = Buffer.from(row.filename, 'latin1').toString('utf8') } catch {}
-    }
     res.json({ success: true, data: rows })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
