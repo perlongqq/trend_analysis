@@ -1312,7 +1312,7 @@ app.post('/api/init-database', async (req, res) => {
 
     const [[{cc}]] = await pool.execute('SELECT COUNT(*) as cc FROM categories')
     if (cc === 0) {
-      await pool.execute("INSERT INTO categories (name) VALUES ('化学药品'),('中药'),('原料'),('辅料'),('中药材'),('中药饮片')")
+      await pool.execute("INSERT INTO categories (name) VALUES ('化学药品'),('中成药'),('原料'),('辅料'),('中药材'),('中药饮片')")
     }
 
     const [[{rc}]] = await pool.execute('SELECT COUNT(*) as rc FROM alert_rules')
