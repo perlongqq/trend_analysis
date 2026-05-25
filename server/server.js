@@ -168,6 +168,7 @@ app.get('/api/test-data', async (req, res) => {
 
       return {
         id: row.id,
+        drug_id: row.drug_id,
         batch_number: row.batch_number,
         name: row.drug_name,
         approval: row.approval_number,
@@ -269,28 +270,40 @@ app.delete('/api/test-data/:id', async (req, res) => {
   }
 })
 
-// 趋势分析详情（按名称查询）
+// 趋势分析详情
 app.get('/api/analysis', async (req, res) => {
   try {
-    const { drugName, projectName, dateFrom, dateTo } = req.query
-
-    // 查找品种及对应的检验项目
-    const [drugs] = await pool.execute('SELECT * FROM drugs WHERE name = ? ORDER BY id DESC', [drugName])
-    if (!drugs.length) return res.json({ success: false, message: '品种不存在' })
+    const { drugId, drugName, projectName, dateFrom, dateTo } = req.query
 
     let drug = null, item = null
-    for (const d of drugs) {
+
+    if (drugId) {
+      const [drugRows] = await pool.execute('SELECT * FROM drugs WHERE id = ?', [drugId])
+      if (!drugRows.length) return res.json({ success: false, message: '品种不存在' })
+      drug = drugRows[0]
       const [items] = await pool.execute(
-        'SELECT * FROM test_items WHERE drug_id = ? AND name = ?',
-        [d.id, projectName]
+        'SELECT * FROM test_items WHERE (drug_id = ? OR drug_id IS NULL) AND name = ?',
+        [drug.id, projectName]
       )
-      if (items.length) {
-        drug = d
-        item = items[0]
-        break
+      if (items.length) item = items[0]
+    } else if (drugName) {
+      const [drugs] = await pool.execute('SELECT * FROM drugs WHERE name = ? ORDER BY id DESC', [drugName])
+      if (!drugs.length) return res.json({ success: false, message: '品种不存在' })
+
+      for (const d of drugs) {
+        const [items] = await pool.execute(
+          'SELECT * FROM test_items WHERE (drug_id = ? OR drug_id IS NULL) AND name = ?',
+          [d.id, projectName]
+        )
+        if (items.length) {
+          drug = d; item = items[0]; break
+        }
       }
+    } else {
+      return res.json({ success: false, message: '请提供品种ID或名称' })
     }
-    if (!drug) return res.json({ success: false, message: '品种或检验项目不存在' })
+
+    if (!drug || !item) return res.json({ success: false, message: '品种或检验项目不存在' })
 
     // 查询检验数据
     let sql = `
@@ -731,7 +744,7 @@ app.get('/api/test-items', async (req, res) => {
     let sql = 'SELECT ti.*, d.name as drug_name FROM test_items ti LEFT JOIN drugs d ON ti.drug_id = d.id'
     const params = []
     if (drugId) {
-      sql += ' WHERE ti.drug_id = ?'
+      sql += ` WHERE ti.id IN (SELECT DISTINCT test_item_id FROM test_data WHERE drug_id = ?) OR ti.drug_id IS NULL`
       params.push(drugId)
     } else if (drugName) {
       sql += ' WHERE d.name = ? OR ti.drug_id IS NULL'
@@ -802,27 +815,50 @@ const upload = multer({ storage, fileFilter: (req, file, cb) => {
 app.post('/api/reports/upload', upload.single('file'), async (req, res) => {
   try {
     const { drugId, batch } = req.body
+    if (!drugId) return res.status(400).json({ success: false, message: '请选择品种' })
+    if (!req.file) return res.status(400).json({ success: false, message: '请选择PDF文件' })
 
-    // 获取品种名称
-    const [drugRows] = await pool.execute('SELECT name FROM drugs WHERE id = ?', [drugId])
-    const drugName = drugRows.length ? drugRows[0].name : '未知品种'
+    const [drugRows] = await pool.execute('SELECT name, category FROM drugs WHERE id = ?', [drugId])
+    if (!drugRows.length) return res.status(400).json({ success: false, message: '品种不存在' })
+    const drugName = drugRows[0].name
+    const category = drugRows[0].category || '未分类'
 
-    // 生成文件名：品种名称_批号.pdf
-    const ext = path.extname(req.file.originalname) || '.pdf'
+    const safeCat = category.replace(/[\\/:*?"<>|]/g, '_')
     const safeName = drugName.replace(/[\\/:*?"<>|]/g, '_')
-    const newFilename = batch ? `${safeName}_${batch}${ext}` : `${safeName}${ext}`
+    const safeBatch = (batch || '').replace(/[\\/:*?"<>|]/g, '_')
 
-    // 重命名文件
+    const relDir = path.join(safeCat, safeName)
+    const targetDir = path.join(uploadDir, relDir)
+    if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true })
+
+    const ext = path.extname(req.file.originalname) || '.pdf'
+    const plainName = safeBatch ? `${safeName}-${safeBatch}${ext}` : `${safeName}${ext}`
+    const relPath = path.join(relDir, plainName)
+    const targetPath = path.join(uploadDir, relPath)
+
     const oldPath = path.join(uploadDir, req.file.filename)
-    const newPath = path.join(uploadDir, newFilename)
-    if (fs.existsSync(newPath)) fs.unlinkSync(newPath)
-    fs.renameSync(oldPath, newPath)
+    if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath)
+    fs.renameSync(oldPath, targetPath)
 
     await pool.execute(
       'INSERT INTO reports (drug_id, batch_number, filename, original_name, file_size) VALUES (?,?,?,?,?)',
-      [drugId || null, batch || null, newFilename, req.file.originalname, req.file.size]
+      [drugId, batch || null, relPath, req.file.originalname, req.file.size]
     )
-    res.json({ success: true })
+    res.json({ success: true, filename: relPath })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.get('/api/batches', async (req, res) => {
+  try {
+    const { drugId } = req.query
+    if (!drugId) return res.status(400).json({ success: false, message: '请提供品种ID' })
+    const [rows] = await pool.execute(
+      'SELECT DISTINCT batch_number FROM test_data WHERE drug_id = ? AND batch_number IS NOT NULL ORDER BY batch_number DESC',
+      [drugId]
+    )
+    res.json({ success: true, data: rows.map(r => r.batch_number) })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
   }
@@ -838,7 +874,7 @@ app.get('/api/reports', async (req, res) => {
     `)
     res.json({ success: true, data: rows.map(r => ({
       ...r,
-      display_name: r.batch_number ? `${r.drug_name || ''}_${r.batch_number}.pdf` : r.filename
+      display_name: r.batch_number ? `${r.drug_name || ''}-${r.batch_number}.pdf` : r.filename
     })) })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
@@ -1064,6 +1100,7 @@ app.post('/api/data/import', dataUpload.single('file'), async (req, res) => {
       }
     }
     let importCount = 0
+    let skippedCount = 0
     const errors = []
     const conn = await pool.getConnection()
     try {
@@ -1109,6 +1146,12 @@ app.post('/api/data/import', dataUpload.single('file'), async (req, res) => {
           const result = row[j + 3]
           if (result === undefined || result === null || result === '') continue
           try {
+            const [dup] = await conn.execute(
+              'SELECT id FROM test_data WHERE drug_id = ? AND batch_number = ? AND test_item_id = ?',
+              [drugId, batch, itemMap[itemNames[j]]]
+            )
+            if (dup.length) { skippedCount++; continue }
+
             let resultStr
             if (typeof result === 'number') {
               resultStr = String(parseFloat(result.toFixed(10)))
@@ -1130,6 +1173,7 @@ app.post('/api/data/import', dataUpload.single('file'), async (req, res) => {
       const fileName = (() => { try { return Buffer.from(req.file.originalname, 'latin1').toString('utf8') } catch { return req.file.originalname } })()
       await conn.execute('INSERT INTO data_imports (filename, total_rows, batch_count) VALUES (?,?,?)', [fileName, importCount, rows.length - 2])
       let msg = `成功导入 ${importCount} 条数据（${rows.length - 2} 批次）`
+      if (skippedCount) msg += `，跳过 ${skippedCount} 条已存在数据`
       if (errors.length) msg += `，${errors.length} 条失败`
       res.json({ success: true, message: msg, errors })
     } finally { conn.release(); try { fs.unlinkSync(req.file.path) } catch {} }
@@ -1425,7 +1469,7 @@ app.get('/api/test-data/export', async (req, res) => {
     if (!drugRows.length) return res.status(404).json({ success: false, message: '品种不存在' })
     const drug = drugRows[0]
 
-    const [items] = await pool.execute('SELECT * FROM test_items WHERE drug_id = ? ORDER BY id ASC', [drugId])
+    const [items] = await pool.execute('SELECT * FROM test_items WHERE drug_id = ? OR drug_id IS NULL ORDER BY id ASC', [drugId])
 
     const [dataRows] = await pool.execute(`
       SELECT td.batch_number, td.report_number, td.test_date, td.result,

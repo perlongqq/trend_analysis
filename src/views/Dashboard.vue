@@ -21,16 +21,16 @@
         <div class="filter-bar">
           <div class="filter-group">
             <label>分类</label>
-            <select v-model="filters.category" @change="filters.name = ''; handleFilter()">
+            <select v-model="filters.category" @change="filters.drugId = ''; handleFilter()">
               <option value="">全部分类</option>
               <option v-for="c in categories" :key="c.id" :value="c.name">{{ c.name }}</option>
             </select>
           </div>
           <div class="filter-group">
             <label>品名</label>
-            <select v-model="filters.name" @change="filters.project = ''; handleFilter()">
+            <select v-model="filters.drugId" @change="filters.project = ''; handleFilter()">
               <option value="">全部品名</option>
-              <option v-for="n in filteredDrugNames" :key="n" :value="n">{{ n }}</option>
+              <option v-for="d in filteredDrugOptions" :key="d.id" :value="d.id">{{ d.label }}</option>
             </select>
           </div>
           <div class="filter-group">
@@ -127,7 +127,7 @@ const stats = ref([
   { value: '0', label: '不合格记录', icon: 'fas fa-times-circle', color: 'red', trend: '加载中...', trendDir: 'down', trendIcon: 'fas fa-arrow-down' },
 ])
 
-const filters = ref({ category: '', name: '', project: '', status: '' })
+const filters = ref({ category: '', drugId: '', project: '', status: '' })
 const allData = ref([])
 const itemNames = ref([])
 const categories = ref([])
@@ -136,22 +136,20 @@ const pageSize = ref(10)
 const currentPage = ref(1)
 
 const filteredItemNames = computed(() => {
-  if (!filters.value.name) return itemNames.value
-  return [...new Set(allData.value.filter(r => r.name === filters.value.name).map(r => r.project).filter(Boolean))].sort()
+  if (!filters.value.drugId) return itemNames.value
+  const id = String(filters.value.drugId)
+  return [...new Set(allData.value.filter(r => String(r.drug_id) === id).map(r => r.project).filter(Boolean))].sort()
 })
 
-const filteredDrugNames = computed(() => {
-  if (!filters.value.category || !drugs.value.length) {
-    const names = [...new Set(drugs.value.map(d => d.name))]
-    return names.sort()
-  }
-  const names = [...new Set(drugs.value.filter(d => d.category === filters.value.category).map(d => d.name))]
-  return names.sort()
+const filteredDrugOptions = computed(() => {
+  let list = drugs.value
+  if (filters.value.category) list = list.filter(d => d.category === filters.value.category)
+  return list.map(d => ({ id: String(d.id), label: d.spec ? `${d.name} ${d.spec}` : d.name })).sort((a, b) => a.label.localeCompare(b.label))
 })
 
 const filteredData = computed(() => {
   return allData.value.filter(row => {
-    if (filters.value.name && row.name !== filters.value.name) return false
+    if (filters.value.drugId && String(row.drug_id) !== String(filters.value.drugId)) return false
     if (filters.value.project && row.project !== filters.value.project) return false
     if (filters.value.status) {
       if (filters.value.status === 'OOT') {
@@ -211,15 +209,14 @@ onMounted(async () => {
 })
 
 function handleFilter() {
-  // 品名变化时重置项目筛选
-  if (filters.value.project && filters.value.name && !filteredItemNames.value.includes(filters.value.project)) {
+  if (filters.value.project && filters.value.drugId && !filteredItemNames.value.includes(filters.value.project)) {
     filters.value.project = ''
   }
   currentPage.value = 1
 }
 
 function resetFilter() {
-  filters.value = { category: '', name: '', project: '', status: '' }
+  filters.value = { category: '', drugId: '', project: '', status: '' }
   currentPage.value = 1
 }
 
@@ -229,7 +226,7 @@ function filterByStatus(status) {
 }
 
 function viewTrend(row) {
-  router.push({ path: '/trend-detail', query: { drug: row.name, project: row.project } })
+  router.push({ path: '/trend-detail', query: { drugId: row.drug_id, project: row.project } })
 }
 
 function exportExcel() { alert('正在导出数据列表为Excel文件...') }

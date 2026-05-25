@@ -228,20 +228,21 @@ const statBoxes = computed(() => {
 })
 
 onMounted(async () => {
+  const drugId = route.query.drugId
   const drugName = route.query.drug
   const projectName = route.query.project
-  if (drugName && projectName) {
+  if ((drugId || drugName) && projectName) {
     activeTab.value = projectName
     defaultDateRange()
-    await loadAnalysis(drugName, projectName, dateFrom.value, dateTo.value)
-    // 如果最近12个月数据不足6条，改为显示最近20条
+    await loadAnalysis({ drugId, drugName }, projectName, dateFrom.value, dateTo.value)
     if (historyData.value.length < 6) {
       dateFrom.value = ''
       dateTo.value = ''
-      await loadAnalysis(drugName, projectName)
+      await loadAnalysis({ drugId, drugName }, projectName)
     }
     try {
-      const itemsRes = await fetch(`/api/test-items?drugName=${encodeURIComponent(drugName)}`).then(r => r.json())
+      const url = drugId ? `/api/test-items?drugId=${drugId}` : `/api/test-items?drugName=${encodeURIComponent(drugName)}`
+      const itemsRes = await fetch(url).then(r => r.json())
       if (itemsRes.success && itemsRes.data.length) {
         projectTabs.value = [...new Set(itemsRes.data.map(i => i.name))]
       }
@@ -249,8 +250,8 @@ onMounted(async () => {
   }
 })
 
-async function loadAnalysis(drugName, projectName, dFrom, dTo) {
-  const res = await fetchAnalysis(drugName, projectName, dFrom, dTo)
+async function loadAnalysis(drug, projectName, dFrom, dTo) {
+  const res = await fetchAnalysis(drug, projectName, dFrom, dTo)
   if (res.success) {
     const d = res.data
     currentDrug.value = {
@@ -268,17 +269,19 @@ async function loadAnalysis(drugName, projectName, dFrom, dTo) {
 }
 
 async function applyDateFilter() {
+  const drugId = route.query.drugId
   const drugName = route.query.drug
   const projectName = activeTab.value
-  if (drugName && projectName) {
-    await loadAnalysis(drugName, projectName, dateFrom.value || undefined, dateTo.value || undefined)
+  if ((drugId || drugName) && projectName) {
+    await loadAnalysis({ drugId, drugName }, projectName, dateFrom.value || undefined, dateTo.value || undefined)
   }
 }
 
 async function switchTab(tab) {
   activeTab.value = tab
+  const drugId = route.query.drugId
   const drugName = route.query.drug
-  if (drugName) await loadAnalysis(drugName, tab)
+  if (drugId || drugName) await loadAnalysis({ drugId, drugName }, tab)
 }
 
 function goBack() { router.push('/dashboard') }

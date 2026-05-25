@@ -121,8 +121,12 @@ export function resetPassword(userId) {
   return request(`/user/reset-password/${userId}`, { method: 'PUT' })
 }
 
-export function fetchAnalysis(drugName, projectName, dateFrom, dateTo) {
-  const params = { drugName, projectName }
+export function fetchAnalysis(drug, projectName, dateFrom, dateTo) {
+  const params = {}
+  if (drug.drugId) params.drugId = drug.drugId
+  else if (drug.drugName) params.drugName = drug.drugName
+  else params.drugName = drug
+  params.projectName = projectName
   if (dateFrom) params.dateFrom = dateFrom
   if (dateTo) params.dateTo = dateTo
   return request('/analysis?' + new URLSearchParams(params).toString())
@@ -157,6 +161,10 @@ export function uploadReport(formData) {
 
 export function deleteReport(id) {
   return request(`/reports/${id}`, { method: 'DELETE' })
+}
+
+export function fetchBatches(drugId) {
+  return request(`/batches?drugId=${drugId}`)
 }
 
 // === Categories API ===
