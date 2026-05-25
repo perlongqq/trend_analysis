@@ -1124,7 +1124,8 @@ app.post('/api/data/import', dataUpload.single('file'), async (req, res) => {
           }
         }
       }
-      await conn.execute('INSERT INTO data_imports (filename, total_rows, batch_count) VALUES (?,?,?)', [req.file.originalname, importCount, rows.length - 2])
+      const fileName = (() => { try { return Buffer.from(req.file.originalname, 'latin1').toString('utf8') } catch { return req.file.originalname } })()
+      await conn.execute('INSERT INTO data_imports (filename, total_rows, batch_count) VALUES (?,?,?)', [fileName, importCount, rows.length - 2])
       let msg = `成功导入 ${importCount} 条数据（${rows.length - 2} 批次）`
       if (errors.length) msg += `，${errors.length} 条失败`
       res.json({ success: true, message: msg, errors })
@@ -1515,6 +1516,9 @@ app.listen(PORT, () => {
 app.get('/api/data/imports', async (req, res) => {
   try {
     const [rows] = await pool.execute('SELECT * FROM data_imports ORDER BY created_at DESC')
+    for (const row of rows) {
+      try { row.filename = Buffer.from(row.filename, 'latin1').toString('utf8') } catch {}
+    }
     res.json({ success: true, data: rows })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
