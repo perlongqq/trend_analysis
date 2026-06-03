@@ -510,12 +510,28 @@ async function loadData() {
   }
 }
 
+function autoSelectFile(sf) {
+  const name = sf.file.name.replace(/\.(xlsx|xls|csv)$/i, '')
+  const parts = name.split(/[-_─—]+/)
+  if (parts.length < 2) return
+  const catName = parts[0].trim()
+  const drugName = parts[1].trim()
+  if (!catName || !drugName) return
+  const cat = categories.value.find(c => c.name === catName)
+  if (!cat) return
+  sf.category = cat.name
+  const matched = drugs.value.find(d => d.category === sf.category && d.name === drugName)
+  if (matched) sf.drugId = String(matched.id)
+}
+
 function handleDrop(e) {
   const files = Array.from(e.dataTransfer.files).filter(f => /\.(xlsx|xls|csv)$/i.test(f.name))
   if (files.length === 0) { alert('请选择 Excel 或 CSV 文件'); return }
   for (const f of files) {
     if (!selectedFiles.value.find(sf => sf.file.name === f.name && sf.file.size === f.size)) {
-      selectedFiles.value.push({ file: f, drugId: '', category: '' })
+      const sf = { file: f, drugId: '', category: '' }
+      selectedFiles.value.push(sf)
+      autoSelectFile(sf)
     }
   }
 }
@@ -525,7 +541,9 @@ function handleFileSelect(e) {
   if (files.length === 0) { alert('请选择 Excel 或 CSV 文件'); return }
   for (const f of files) {
     if (!selectedFiles.value.find(sf => sf.file.name === f.name && sf.file.size === f.size)) {
-      selectedFiles.value.push({ file: f, drugId: '', category: '' })
+      const sf = { file: f, drugId: '', category: '' }
+      selectedFiles.value.push(sf)
+      autoSelectFile(sf)
     }
   }
   e.target.value = ''

@@ -12,14 +12,28 @@ mkdir -p "$LOG_DIR"
 # 通过端口 3001 获取后端 PID，避免误杀其他 node 服务
 backend_pid() { fuser 3001/tcp 2>/dev/null; }
 
-# 获取 MySQL 容器 IP 并更新 server.js 和 db.config.json
+# 获取 MySQL 容器 IP 并更新 db.config.json
 detect_mysql() {
-  MYSQL_IP=$(docker inspect mysql --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' 2>/dev/null || echo "")
-  if [ -z "$MYSQL_IP" ]; then
+  local container=""
+  for name in mysql trend-analysis-mysql lab_trend_mysql; do
+    if docker inspect "$name" >/dev/null 2>&1; then
+      container="$name"
+      break
+    fi
+  done
+  if [ -z "$container" ]; then
+    container=$(docker ps --format '{{.Names}}' 2>/dev/null | grep -i mysql | head -1)
+  fi
+  if [ -z "$container" ]; then
     echo "错误: 找不到 MySQL 容器"
     return 1
   fi
-  echo "MySQL IP: $MYSQL_IP"
+  MYSQL_IP=$(docker inspect "$container" --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' 2>/dev/null || echo "")
+  if [ -z "$MYSQL_IP" ]; then
+    echo "错误: 无法获取容器 $container 的 IP 地址"
+    return 1
+  fi
+  echo "MySQL 容器: $container, IP: $MYSQL_IP"
   if [ -f "$DB_CONFIG" ]; then
     sed -i 's/"host": *"[^"]*"/"host": "'"$MYSQL_IP"'"/' "$DB_CONFIG"
   else
@@ -29,6 +43,7 @@ detect_mysql() {
 }
 
 start_backend() {
+  detect_mysql || exit 1
   echo "启动后端 API 服务..."
   # 强制释放端口，防止旧进程残留导致 EADDRINUSE
   fuser -k 3001/tcp 2>/dev/null || true
@@ -163,7 +178,7 @@ monitor_loop() {
     fi
     # 周期性检测 MySQL 容器 IP 是否变更
     local current_ip=$(docker inspect mysql --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' 2>/dev/null || echo "")
-    local configured_ip=$(grep -oP '"host": *"\K[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' "$DB_CONFIG" 2>/dev/null || echo "")
+    local configured_ip=$(grep -oP '"host": *"\K[^"]+' "$DB_CONFIG" 2>/dev/null || echo "")
     if [ -n "$current_ip" ] && [ -n "$configured_ip" ] && [ "$current_ip" != "$configured_ip" ]; then
       echo "[$(date '+%Y-%m-%d %H:%M:%S')] MySQL IP 已变更 ($configured_ip → $current_ip)，更新配置并重启后端..."
       sed -i 's/"host": *"'$configured_ip'"/"host": "'$current_ip'"/' "$DB_CONFIG"

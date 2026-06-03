@@ -1148,8 +1148,22 @@ app.post('/api/data/import', dataUpload.single('file'), async (req, res) => {
     try {
       const itemMap = {}
       const drugId = req.body.drugId || null
+      let drugName = null
+      if (drugId) {
+        const [drugRows] = await conn.execute('SELECT name FROM drugs WHERE id = ?', [drugId])
+        if (drugRows.length) drugName = drugRows[0].name
+      }
       for (const name of itemNames) {
-        const [existing] = await conn.execute('SELECT id, lower_limit, upper_limit FROM test_items WHERE name = ?', [name])
+        const [existing] = drugName
+          ? await conn.execute(`
+            SELECT ti.id, ti.lower_limit, ti.upper_limit
+            FROM test_items ti
+            LEFT JOIN drugs d ON ti.drug_id = d.id
+            WHERE ti.name = ? AND (d.name = ? OR ti.drug_id IS NULL)
+            ORDER BY ti.drug_id IS NULL
+            LIMIT 1
+          `, [name, drugName])
+          : await conn.execute('SELECT id, lower_limit, upper_limit FROM test_items WHERE name = ?', [name])
         if (existing.length) {
           itemMap[name] = existing[0].id
           const range = rangeMap[name]
@@ -1166,8 +1180,8 @@ app.post('/api/data/import', dataUpload.single('file'), async (req, res) => {
           }
         } else {
           const range = rangeMap[name] || {}
-          const [r] = await conn.execute('INSERT INTO test_items (name, drug_id, lower_limit, upper_limit, unit) VALUES (?, NULL, ?, ?, ?)',
-            [name, range.lower_limit || null, range.upper_limit || null, range.unit || null])
+          const [r] = await conn.execute('INSERT INTO test_items (name, drug_id, lower_limit, upper_limit, unit) VALUES (?, ?, ?, ?, ?)',
+            [name, drugId, range.lower_limit || null, range.upper_limit || null, range.unit || null])
           itemMap[name] = r.insertId
         }
       }
