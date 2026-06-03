@@ -12,7 +12,7 @@ app.use(cors())
 app.use(express.json())
 
 let dbConfig = {
-  host: '172.18.0.2',
+  host: '172.18.0.5',
   user: 'root',
   password: '',
   database: 'lab_trend',
@@ -282,7 +282,7 @@ app.get('/api/analysis', async (req, res) => {
       if (!drugRows.length) return res.json({ success: false, message: '品种不存在' })
       drug = drugRows[0]
       const [items] = await pool.execute(
-        'SELECT * FROM test_items WHERE (drug_id = ? OR drug_id IS NULL) AND name = ?',
+        'SELECT * FROM test_items WHERE id IN (SELECT DISTINCT test_item_id FROM test_data WHERE drug_id = ?) AND name = ?',
         [drug.id, projectName]
       )
       if (items.length) item = items[0]
@@ -292,7 +292,7 @@ app.get('/api/analysis', async (req, res) => {
 
       for (const d of drugs) {
         const [items] = await pool.execute(
-          'SELECT * FROM test_items WHERE (drug_id = ? OR drug_id IS NULL) AND name = ?',
+          'SELECT * FROM test_items WHERE id IN (SELECT DISTINCT test_item_id FROM test_data WHERE drug_id = ?) AND name = ?',
           [d.id, projectName]
         )
         if (items.length) {
@@ -743,15 +743,47 @@ app.get('/api/test-items', async (req, res) => {
     const { drugId, drugName } = req.query
     let sql = 'SELECT ti.*, d.name as drug_name FROM test_items ti LEFT JOIN drugs d ON ti.drug_id = d.id'
     const params = []
+
     if (drugId) {
-      sql += ` WHERE ti.id IN (SELECT DISTINCT test_item_id FROM test_data WHERE drug_id = ?) OR ti.drug_id IS NULL`
+      sql += ' WHERE ti.id IN (SELECT DISTINCT test_item_id FROM test_data WHERE drug_id = ?)'
       params.push(drugId)
     } else if (drugName) {
-      sql += ' WHERE d.name = ? OR ti.drug_id IS NULL'
+      sql += ' WHERE ti.id IN (SELECT DISTINCT test_item_id FROM test_data td JOIN drugs d2 ON td.drug_id = d2.id WHERE d2.name = ?)'
       params.push(drugName)
     }
+
     sql += ' ORDER BY ti.id ASC'
     const [rows] = await pool.execute(sql, params)
+
+    if (drugId) {
+      const [d] = await pool.execute('SELECT name FROM drugs WHERE id = ?', [drugId])
+      if (d.length) {
+        for (const r of rows) r.drug_name = d[0].name
+      }
+    } else if (drugName) {
+      for (const r of rows) r.drug_name = drugName
+    } else {
+      // 无筛选：为全局项目补 drug_name
+      const globalItems = rows.filter(r => !r.drug_name)
+      if (globalItems.length) {
+        const ids = globalItems.map(r => r.id)
+        const [tdRows] = await pool.execute(`
+          SELECT td.test_item_id, d.name FROM test_data td
+          JOIN drugs d ON td.drug_id = d.id
+          WHERE td.test_item_id IN (${ids.map(() => '?').join(',')})
+          GROUP BY td.test_item_id, d.id
+          ORDER BY td.test_item_id, COUNT(*) DESC
+        `, ids)
+        const nameMap = {}
+        for (const tr of tdRows) {
+          if (!nameMap[tr.test_item_id]) nameMap[tr.test_item_id] = tr.name
+        }
+        for (const r of rows) {
+          if (!r.drug_name) r.drug_name = nameMap[r.id] || '全局'
+        }
+      }
+    }
+
     const seen = new Set()
     const data = rows.filter(r => {
       if (seen.has(r.name)) return false
@@ -1077,13 +1109,17 @@ import XLSX from 'xlsx'
 
 function parseRange(str) {
   if (!str) return {}
-  const s = String(str).trim()
+  let s = String(str).trim()
+  let unit = ''
+  const unitMatch = s.match(/[a-zA-Z%°μμgΩ\/]+/)
+  if (unitMatch) unit = unitMatch[0]
+  s = s.replace(/[a-zA-Z%°μμgΩ\/]+/g, '').trim()
   const m1 = s.match(/^([\d.-]+)\s*[～~]\s*([\d.-]+)/)
-  if (m1) return { lower_limit: m1[1], upper_limit: m1[2] }
+  if (m1) return { lower_limit: m1[1], upper_limit: m1[2], unit }
   const m2 = s.match(/^≥\s*([\d.-]+)/)
-  if (m2) return { lower_limit: m2[1] }
+  if (m2) return { lower_limit: m2[1], unit }
   const m3 = s.match(/^≤\s*([\d.-]+)/)
-  if (m3) return { upper_limit: m3[1] }
+  if (m3) return { upper_limit: m3[1], unit }
   return {}
 }
 
@@ -1122,6 +1158,7 @@ app.post('/api/data/import', dataUpload.single('file'), async (req, res) => {
             const vals = []
             if (range.lower_limit !== undefined) { sets.push('lower_limit = ?'); vals.push(range.lower_limit) }
             if (range.upper_limit !== undefined) { sets.push('upper_limit = ?'); vals.push(range.upper_limit) }
+            if (range.unit) { sets.push('unit = ?'); vals.push(range.unit) }
             if (sets.length) {
               vals.push(existing[0].id)
               await conn.execute(`UPDATE test_items SET ${sets.join(', ')} WHERE id = ?`, vals)
@@ -1129,8 +1166,8 @@ app.post('/api/data/import', dataUpload.single('file'), async (req, res) => {
           }
         } else {
           const range = rangeMap[name] || {}
-          const [r] = await conn.execute('INSERT INTO test_items (name, drug_id, lower_limit, upper_limit) VALUES (?, NULL, ?, ?)',
-            [name, range.lower_limit || null, range.upper_limit || null])
+          const [r] = await conn.execute('INSERT INTO test_items (name, drug_id, lower_limit, upper_limit, unit) VALUES (?, NULL, ?, ?, ?)',
+            [name, range.lower_limit || null, range.upper_limit || null, range.unit || null])
           itemMap[name] = r.insertId
         }
       }

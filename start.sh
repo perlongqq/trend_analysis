@@ -2,16 +2,17 @@
 # 趋势分析系统管理脚本
 # 用法: ./start.sh {start|stop|restart|restart-backend|restart-frontend|status|monitor}
 
-#current_path="${PWD}"
-PROJECT_DIR="${PWD}"
-#PROJECT_DIR="/home/web/html/trend_analysis"
+PROJECT_DIR="/home/web/html/trend_analysis"
 SERVER_FILE="$PROJECT_DIR/server/server.js"
 DB_CONFIG="$PROJECT_DIR/server/db.config.json"
 MONITOR_PID_FILE="/tmp/trend_monitor.pid"
 LOG_DIR="/var/log/trend"
 mkdir -p "$LOG_DIR"
 
-# 获取 MySQL 容器 IP 并更新 server.js
+# 通过端口 3001 获取后端 PID，避免误杀其他 node 服务
+backend_pid() { fuser 3001/tcp 2>/dev/null; }
+
+# 获取 MySQL 容器 IP 并更新 server.js 和 db.config.json
 detect_mysql() {
   MYSQL_IP=$(docker inspect mysql --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' 2>/dev/null || echo "")
   if [ -z "$MYSQL_IP" ]; then
@@ -28,11 +29,10 @@ detect_mysql() {
 }
 
 start_backend() {
-  if pgrep -f "node server.js" > /dev/null 2>&1; then
-    echo "后端服务已在运行 (PID $(pgrep -f 'node server.js' | head -1))"
-    return 0
-  fi
   echo "启动后端 API 服务..."
+  # 强制释放端口，防止旧进程残留导致 EADDRINUSE
+  fuser -k 3001/tcp 2>/dev/null || true
+  sleep 1
   cd "$PROJECT_DIR/server"
   setsid node server.js > "$LOG_DIR/api.log" 2>&1 &
   sleep 3
@@ -60,8 +60,11 @@ start_frontend() {
 }
 
 stop_backend() {
-  if pgrep -f "node server.js" > /dev/null 2>&1; then
-    pkill -f "node server.js" 2>/dev/null || true
+  local pid=$(backend_pid)
+  if [ -n "$pid" ]; then
+    kill "$pid" 2>/dev/null || true
+    sleep 1
+    fuser -k 3001/tcp 2>/dev/null || true
     echo "后端服务已停止"
   else
     echo "后端服务未运行"
@@ -79,10 +82,10 @@ stop_frontend() {
 
 status_services() {
   local all_ok=true
-  if pgrep -f "node server.js" > /dev/null 2>&1; then
-    echo "后端 API     [运行中]  PID $(pgrep -f 'node server.js' | head -1)"
-    local bk_port=$(ss -tlnp 2>/dev/null | grep 3001 || echo "")
-    [ -n "$bk_port" ] && echo "             端口 3001 已监听" || echo "             端口 3001 未监听"
+  local bk_pid=$(backend_pid)
+  if [ -n "$bk_pid" ]; then
+    echo "后端 API     [运行中]  PID $bk_pid"
+    echo "             端口 3001 已监听"
   else
     echo "后端 API     [已停止]"
     all_ok=false
@@ -120,6 +123,7 @@ show_address() {
 
 start_all() {
   detect_mysql || exit 1
+  stop_monitor 2>/dev/null
   stop_backend 2>/dev/null
   stop_frontend 2>/dev/null
   sleep 1
@@ -134,7 +138,7 @@ monitor_loop() {
   echo "监控守护进程已启动 (PID $$)"
   while true; do
     # 检查后端
-    if ! pgrep -f "node server.js" > /dev/null 2>&1; then
+    if [ -z "$(backend_pid)" ]; then
       echo "[$(date '+%Y-%m-%d %H:%M:%S')] 后端服务异常退出，正在重启..."
       cd "$PROJECT_DIR/server"
       setsid node server.js > "$LOG_DIR/api.log" 2>&1 &
@@ -212,13 +216,13 @@ if [ $# -eq 0 ]; then
     echo "============================================"
     echo ""
     fe_pid="$(pgrep -f 'vite.*5173' | head -1 2>/dev/null || echo '-')"
-    bk_pid="$(pgrep -f 'node server.js' | head -1 2>/dev/null || echo '-')"
+    bk_pid="$(backend_pid || echo '-')"
     mn_pid="$(pgrep -f 'start\.sh monitor' | grep -v $$ | grep -v "$(pgrep -f 'start\.sh status' | head -1 2>/dev/null)" | head -1 2>/dev/null || echo '-')"
     fe_port="$(ss -tlnp 2>/dev/null | grep 5173 > /dev/null 2>&1 && echo '是' || echo '否')"
     bk_port="$(ss -tlnp 2>/dev/null | grep 3001 > /dev/null 2>&1 && echo '是' || echo '否')"
     printf "  %-8s %-6s %-5s %-10s %s\n" "前端/后端" "状态" "端口号" "PID" "监听状态"
     printf "  %-8s %-6s %-5s %-10s %s\n" "前端" "$(pgrep -f 'vite.*5173' > /dev/null 2>&1 && echo '运行中' || echo '已停止')" "5173" "$fe_pid" "$fe_port"
-    printf "  %-8s %-6s %-5s %-10s %s\n" "后端" "$(pgrep -f 'node server.js' > /dev/null 2>&1 && echo '运行中' || echo '已停止')" "3001" "$bk_pid" "$bk_port"
+    printf "  %-8s %-6s %-5s %-10s %s\n" "后端" "$(backend_pid > /dev/null 2>&1 && echo '运行中' || echo '已停止')" "3001" "$bk_pid" "$bk_port"
   #  printf "  %-8s %-6s %-5s %-10s %s\n\n" "监控" "$(pgrep -f 'start\.sh monitor' | grep -v $$ | grep -v "$(pgrep -f 'start\.sh status' | head -1 2>/dev/null)" > /dev/null 2>&1 && echo '运行中' || echo '已停止')" "-" "$mn_pid" "-"
     echo "请选择操作："
     echo "  1) 启动全部服务"
