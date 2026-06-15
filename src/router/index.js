@@ -31,7 +31,26 @@ const router = createRouter({
   routes,
 })
 
-router.beforeEach((to, from, next) => {
+router.beforeEach(async (to, from, next) => {
+  const userStr = localStorage.getItem('current_user')
+
+  if (userStr) {
+    try {
+      const user = JSON.parse(userStr)
+      const res = await fetch('/api/auth/check?username=' + encodeURIComponent(user.username))
+      const data = await res.json()
+      if (!data.exists) {
+        localStorage.removeItem('current_user')
+        if (to.meta.requiresAuth) {
+          next('/login')
+          return
+        }
+        next()
+        return
+      }
+    } catch {}
+  }
+
   const user = localStorage.getItem('current_user')
   if (to.meta.requiresAuth && !user) {
     next('/login')

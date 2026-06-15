@@ -313,12 +313,10 @@ async function saveProfile() {
         role: user.role, status: 1, entryDate: ''
       })
     } else {
-      await createPersonnel({
-        name: pForm.name, username: user.username,
-        department: pForm.department, position: pForm.position,
-        phone: pForm.phone, email: pForm.email,
-        role: user.role, status: 1, entryDate: ''
-      })
+      alert('账号不存在或已被删除，无法保存。请重新登录。')
+      localStorage.removeItem('current_user')
+      window.location.href = '/login'
+      return
     }
 
     // Handle password change

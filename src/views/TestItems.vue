@@ -22,9 +22,9 @@
           </div>
           <div class="filter-group">
             <label>选择品种</label>
-            <select v-model="selectedDrugName" @change="loadData">
+            <select v-model="selectedDrugId" @change="loadData">
               <option value="">全部品种</option>
-              <option v-for="n in filteredDrugNames" :key="n" :value="n">{{ n }}</option>
+              <option v-for="d in filteredDrugs" :key="d.id" :value="d.id">{{ d.name }}{{ d.spec ? ' ' + d.spec : '' }}</option>
             </select>
           </div>
           <button class="tool-btn primary" @click="openAddDialog"><i class="fas fa-plus"></i> 新增项目</button>
@@ -50,7 +50,7 @@
             </thead>
             <tbody>
               <tr v-for="item in pagedData" :key="item.id">
-                <td>{{ item.drug_name || '-' }}</td>
+                <td>{{ item.drug_name || '-' }}{{ item.drug_spec ? ' ' + item.drug_spec : '' }}</td>
                 <td><strong>{{ item.name }}</strong></td>
                 <td>{{ item.unit }}</td>
                 <td>{{ item.lower_limit }}</td>
@@ -97,7 +97,7 @@
             <label>品名 <span class="required">*</span></label>
             <select v-model="form.drugId">
               <option value="">请选择品种</option>
-              <option v-for="d in filteredModalDrugs" :key="d.id" :value="d.id">{{ d.name }}</option>
+              <option v-for="d in filteredModalDrugs" :key="d.id" :value="d.id">{{ d.name }}{{ d.spec ? ' ' + d.spec : '' }}</option>
             </select>
           </div>
           <div class="form-group">
@@ -128,19 +128,17 @@
 import { ref, computed, onMounted } from 'vue'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
-import { fetchTestItems, createTestItem, updateTestItem, deleteTestItem, fetchDrugNames, fetchDrugs, fetchDrugCategories } from '../utils/api.js'
+import { fetchTestItems, createTestItem, updateTestItem, deleteTestItem, fetchDrugs, fetchDrugCategories } from '../utils/api.js'
 
 const list = ref([])
-const drugNames = ref([])
 const drugs = ref([])
 const categories = ref([])
 const filterCategory = ref('')
-const selectedDrugName = ref('')
+const selectedDrugId = ref('')
 
-const filteredDrugNames = computed(() => {
-  if (!filterCategory.value || !drugs.value.length) return drugNames.value
-  const namesInCat = new Set(drugs.value.filter(d => d.category === filterCategory.value).map(d => d.name))
-  return drugNames.value.filter(n => namesInCat.has(n))
+const filteredDrugs = computed(() => {
+  if (!filterCategory.value || !drugs.value.length) return drugs.value
+  return drugs.value.filter(d => d.category === filterCategory.value)
 })
 const showDialog = ref(false)
 const isEdit = ref(false)
@@ -183,24 +181,23 @@ function goPage(p) {
 }
 
 onMounted(async () => {
-  const [namesRes, drugsRes, catRes] = await Promise.all([
-    fetchDrugNames(), fetchDrugs(), fetchDrugCategories()
+  const [drugsRes, catRes] = await Promise.all([
+    fetchDrugs(), fetchDrugCategories()
   ])
-  if (namesRes.success) drugNames.value = namesRes.data
   if (drugsRes.success) drugs.value = drugsRes.data
   if (catRes.success) categories.value = catRes.data
   await loadData()
 })
 
 function filterCategoryChanged() {
-  selectedDrugName.value = ''
+  selectedDrugId.value = ''
   loadData()
 }
 
 async function loadData(resetPage = true) {
   if (resetPage) currentPage.value = 1
   const params = {}
-  if (selectedDrugName.value) params.drugName = selectedDrugName.value
+  if (selectedDrugId.value) params.drugId = selectedDrugId.value
   const res = await fetchTestItems(params)
   if (res.success) list.value = res.data
 }
@@ -208,7 +205,7 @@ async function loadData(resetPage = true) {
 function openAddDialog() { isEdit.value = false; form.value = { name: '', drugId: '', unit: '', lowerLimit: '', upperLimit: '' }; editingId.value = null; showDialog.value = true }
 function openEditDialog(item) {
   isEdit.value = true; editingId.value = item.id
-  form.value = { name: item.name, drugId: item.drug_id || '', unit: item.unit || '', lowerLimit: item.lower_limit || '', upperLimit: item.upper_limit || '' }
+  form.value = { name: item.name, drugId: item.drug_id || selectedDrugId.value || '', unit: item.unit || '', lowerLimit: item.lower_limit || '', upperLimit: item.upper_limit || '' }
   showDialog.value = true
 }
 function closeDialog() { showDialog.value = false }

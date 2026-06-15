@@ -46,6 +46,9 @@
             <text v-if="upperLimit !== null" :x="chartW - margin" :y="yPos(upperLimit) - 4" fill="#e53935" font-size="10" text-anchor="end">上限 {{ upperLimit }}</text>
             <line v-if="lowerLimit !== null" :x1="margin" :y1="yPos(lowerLimit)" :x2="chartW - margin" :y2="yPos(lowerLimit)" stroke="#e53935" stroke-width="1.5" stroke-dasharray="5,3"/>
             <text v-if="lowerLimit !== null" :x="chartW - margin" :y="yPos(lowerLimit) + 14" fill="#e53935" font-size="10" text-anchor="end">下限 {{ lowerLimit }}</text>
+            <!-- 中限线 -->
+            <line v-if="midLimit !== null" :x1="margin" :y1="yPos(midLimit)" :x2="chartW - margin" :y2="yPos(midLimit)" stroke="#9c27b0" stroke-width="1.5" stroke-dasharray="5,3"/>
+            <text v-if="midLimit !== null" :x="chartW - margin" :y="yPos(midLimit) + 14" fill="#9c27b0" font-size="10" text-anchor="end">中限 {{ midLimit }}</text>
             <!-- 控制限线（OOT） -->
             <line v-if="controlLimits?.ucl3 !== null" :x1="margin" :y1="yPos(controlLimits.ucl3)" :x2="chartW - margin" :y2="yPos(controlLimits.ucl3)" stroke="#ff9800" stroke-width="1.5" stroke-dasharray="8,4"/>
             <text v-if="controlLimits?.ucl3 !== null" :x="chartW - margin" :y="yPos(controlLimits.ucl3) - 4" fill="#ff9800" font-size="10" text-anchor="end">UCL {{ controlLimits.ucl3 }}</text>
@@ -60,25 +63,28 @@
             <!-- 数据折线 -->
             <polyline :points="chartLine" fill="none" stroke="#1a237e" stroke-width="2" stroke-linejoin="round"/>
             <!-- 数据点 -->
-            <circle v-for="(pt, i) in chartData" :key="i" :cx="pt.x" :cy="pt.y" r="4" fill="#1a237e" stroke="white" stroke-width="1.5">
-              <title>{{ pt.batch }} - {{ pt.result }}</title>
-            </circle>
-            <!-- 最新数据点突出 -->
-            <circle v-if="chartData.length" :cx="chartData[chartData.length - 1].x" :cy="chartData[chartData.length - 1].y" r="6" fill="#ff5722" stroke="white" stroke-width="2">
-              <title>{{ chartData[chartData.length - 1].batch }} - {{ chartData[chartData.length - 1].result }}</title>
-            </circle>
-            <!-- OOT数据点 -->
-            <circle v-for="(pt, i) in chartData.filter(p => p.oot)" :key="'oot'+i" :cx="pt.x" :cy="pt.y" r="7" fill="none" stroke="#e53935" stroke-width="2.5">
-              <title>{{ pt.batch }} - {{ pt.result }} (OOT)</title>
-            </circle>
+            <g v-for="(pt, i) in chartData" :key="i">
+              <circle :cx="pt.x" :cy="pt.y" :r="i === chartData.length - 1 ? 6 : 4" :fill="i === chartData.length - 1 ? '#ff5722' : '#1a237e'" stroke="white" stroke-width="1.5"/>
+              <circle v-if="pt.oot" :cx="pt.x" :cy="pt.y" r="7" fill="none" stroke="#e53935" stroke-width="2.5"/>
+              <circle :cx="pt.x" :cy="pt.y" r="12" fill="transparent" stroke="none"
+                @mouseenter="showTooltip($event, pt)"
+                @mouseleave="hideTooltip"
+                @mousemove="moveTooltip($event)" />
+            </g>
             <!-- X轴标签 -->
             <text v-for="(pt, i) in chartLabelX" :key="'x'+i" :x="pt.x" y="290" fill="#90a4ae" font-size="9" text-anchor="middle">{{ pt.label }}</text>
             <!-- 图例 -->
             <rect x="60" y="5" width="10" height="10" fill="#1a237e" rx="2"/><text x="75" y="14" fill="#78909c" font-size="10">实测值</text>
             <line x1="130" y1="10" x2="150" y2="10" stroke="#e53935" stroke-width="2" stroke-dasharray="4,2"/><text x="155" y="14" fill="#78909c" font-size="10">标准限值</text>
-            <line v-if="controlLimits" x1="220" y1="10" x2="240" y2="10" stroke="#ff9800" stroke-width="2" stroke-dasharray="8,4"/><text v-if="controlLimits" x="245" y="14" fill="#78909c" font-size="10">控制限</text>
-            <circle cx="325" cy="10" r="4" fill="none" stroke="#e53935" stroke-width="2"/><text x="335" y="14" fill="#78909c" font-size="10">OOT</text>
+            <line v-if="midLimit !== null" x1="225" y1="10" x2="245" y2="10" stroke="#9c27b0" stroke-width="2" stroke-dasharray="4,2"/><text v-if="midLimit !== null" x="250" y="14" fill="#78909c" font-size="10">中限</text>
+            <line v-if="controlLimits" x1="310" y1="10" x2="330" y2="10" stroke="#ff9800" stroke-width="2" stroke-dasharray="8,4"/><text v-if="controlLimits" x="335" y="14" fill="#78909c" font-size="10">控制限</text>
+            <circle cx="415" cy="10" r="4" fill="none" stroke="#e53935" stroke-width="2"/><text x="420" y="14" fill="#78909c" font-size="10">OOT</text>
           </svg>
+          <div v-if="tooltip.show" class="chart-tooltip" :style="{ left: tooltip.x + 'px', top: tooltip.y + 'px' }">
+            <div class="tooltip-row"><span class="tooltip-label">批号：</span>{{ tooltip.data.batch }}</div>
+            <div class="tooltip-row"><span class="tooltip-label">结果：</span>{{ tooltip.data.result }}</div>
+            <div class="tooltip-row"><span class="tooltip-label">报告日期：</span>{{ tooltip.data.testDate }}</div>
+          </div>
         </div>
         <div class="no-chart" v-else-if="hasLimits && chartData.length <= 1">
           <p style="text-align:center;padding:30px;color:#90a4ae">数据点不足，无法绘制趋势图</p>
@@ -152,6 +158,15 @@ const chartH = 300
 
 const hasLimits = computed(() => lowerLimit.value !== null || upperLimit.value !== null)
 
+const midLimit = computed(() => {
+  if (upperLimit.value !== null && lowerLimit.value !== null) {
+    const u = parseFloat(upperLimit.value)
+    const l = parseFloat(lowerLimit.value)
+    return parseFloat(((u + l) / 2).toFixed(4))
+  }
+  return null
+})
+
 const chartData = computed(() => {
   const pts = []
   for (let i = 0; i < historyData.value.length; i++) {
@@ -159,7 +174,7 @@ const chartData = computed(() => {
     if (h.rawValue === null) continue
     const x = margin + (i / Math.max(historyData.value.length - 1, 1)) * (chartW - margin * 2)
     const y = yVal(h.rawValue)
-    pts.push({ x, y, rawValue: h.rawValue, batch: h.batch, result: h.result, oot: h.oot })
+    pts.push({ x, y, rawValue: h.rawValue, batch: h.batch, result: h.result, oot: h.oot, testDate: h.testDate })
   }
   return pts
 })
@@ -198,6 +213,38 @@ function yPos(limit) {
 }
 
 const breadcrumbHtml = computed(() => `首页 / 数据趋势分析 / <span>${currentDrug.value.name} - ${activeTab.value}</span>`)
+
+const tooltip = ref({
+  show: false,
+  x: 0,
+  y: 0,
+  data: { batch: '', result: '', testDate: '' }
+})
+
+function showTooltip(e, pt) {
+  const el = e.currentTarget.closest('.chart-section')
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  tooltip.value = {
+    show: true,
+    x: e.clientX - rect.left + 15,
+    y: e.clientY - rect.top - 10,
+    data: pt
+  }
+}
+
+function moveTooltip(e) {
+  if (!tooltip.value.show) return
+  const el = e.currentTarget.closest('.chart-section')
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  tooltip.value.x = e.clientX - rect.left + 15
+  tooltip.value.y = e.clientY - rect.top - 10
+}
+
+function hideTooltip() {
+  tooltip.value.show = false
+}
 
 const statBoxes = computed(() => {
   const u = chartUnit.value ? ' ' + chartUnit.value : ''
@@ -314,7 +361,7 @@ function exportData() { alert('导出数据...') }
 .filter-group { display: flex; flex-direction: column; gap: 4px; }
 .filter-group label { font-size: 12px; color: #78909c; font-weight: 600; }
 .filter-group input { padding: 7px 12px; border: 1px solid #e0e0e0; border-radius: 8px; font-size: 13px; outline: none; }
-.chart-section { background: white; border-radius: 16px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); padding: 24px; margin-bottom: 20px; }
+.chart-section { position: relative; background: white; border-radius: 16px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); padding: 24px; margin-bottom: 20px; }
 .chart-section h3 { font-size: 16px; color: #1a237e; margin-bottom: 16px; }
 .stats-panel { display: grid; grid-template-columns: repeat(6, 1fr); gap: 20px; margin-bottom: 25px; }
 .stat-box { background: white; border-radius: 16px; padding: 22px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); }
@@ -336,4 +383,7 @@ tr:hover { background: #fafafa; }
 .status-dot.red { background: #f44336; }
 .oot-badge { display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:700;background:#fff3e0;color:#ef6c00;border:1px solid #ffcc80; }
 .oot-none { color:#cfd8dc; }
+.chart-tooltip { position: absolute; background: #1a237e; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 13px; line-height: 1.8; white-space: nowrap; pointer-events: none; z-index: 100; box-shadow: 0 6px 25px rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.15); transform: translateY(-100%); }
+.chart-tooltip .tooltip-row { padding: 1px 0; }
+.chart-tooltip .tooltip-label { color: #90caf9; }
 </style>

@@ -52,6 +52,18 @@ async function migratePlainPasswords() {
 
 migratePlainPasswords()
 
+// 验证用户是否存在（用于客户端校验登录状态）
+app.get('/api/auth/check', async (req, res) => {
+  try {
+    const { username } = req.query
+    if (!username) { res.json({ exists: false }); return }
+    const [rows] = await pool.execute('SELECT id FROM users WHERE username = ?', [username])
+    res.json({ exists: rows.length > 0 })
+  } catch (error) {
+    res.json({ exists: false })
+  }
+})
+
 // 登录验证
 app.post('/api/login', async (req, res) => {
   try {
@@ -98,25 +110,35 @@ app.get('/api/stats', async (req, res) => {
 // 获取品种-项目检验数据列表
 app.get('/api/test-data', async (req, res) => {
   try {
-    const { drugName, project, status } = req.query
+    const { drugId, drugName, project, status } = req.query
     
     let sql = `
-      SELECT td.id, td.drug_id, td.test_item_id, d.name as drug_name, d.approval_number, d.spec, ti.name as test_item,
-             ti.unit, ti.lower_limit, ti.upper_limit, td.result, td.status, td.batch_number,
+      SELECT td.id, td.drug_id, td.test_item_id,
+             d.name as drug_name, d.approval_number, d.spec,
+             COALESCE(ti_drug.name, ti.name) as test_item,
+             COALESCE(ti_drug.unit, ti.unit) as unit,
+             COALESCE(ti_drug.lower_limit, ti.lower_limit) as lower_limit,
+             COALESCE(ti_drug.upper_limit, ti.upper_limit) as upper_limit,
+             td.result, td.status, td.batch_number,
              td.test_date, td.deviation, td.tester, td.instrument, td.oot
       FROM test_data td
       JOIN drugs d ON td.drug_id = d.id
       JOIN test_items ti ON td.test_item_id = ti.id
+      LEFT JOIN test_items ti_drug ON ti_drug.name = ti.name AND ti_drug.drug_id = td.drug_id
       WHERE 1=1
     `
     const params = []
 
+    if (drugId) {
+      sql += ' AND td.drug_id = ?'
+      params.push(drugId)
+    }
     if (drugName) {
       sql += ' AND d.name LIKE ?'
       params.push(`%${drugName}%`)
     }
     if (project && project !== '全部项目') {
-      sql += ' AND ti.name = ?'
+      sql += ' AND COALESCE(ti_drug.name, ti.name) = ?'
       params.push(project)
     }
     if (status && status !== '全部') {
@@ -200,11 +222,15 @@ app.get('/api/test-data/manage', async (req, res) => {
   try {
     const { drugId, testItemId, year } = req.query
     let sql = `
-      SELECT td.*, d.name as drug_name, ti.name as test_item_name,
-             ti.unit, ti.lower_limit, ti.upper_limit
+      SELECT td.*, d.name as drug_name, d.spec as drug_spec,
+             COALESCE(ti_drug.name, ti.name) as test_item_name,
+             COALESCE(ti_drug.unit, ti.unit) as unit,
+             COALESCE(ti_drug.lower_limit, ti.lower_limit) as lower_limit,
+             COALESCE(ti_drug.upper_limit, ti.upper_limit) as upper_limit
       FROM test_data td
       LEFT JOIN drugs d ON td.drug_id = d.id
       LEFT JOIN test_items ti ON td.test_item_id = ti.id
+      LEFT JOIN test_items ti_drug ON ti_drug.name = ti.name AND ti_drug.drug_id = td.drug_id
       WHERE 1=1
     `
     const params = []
@@ -741,27 +767,56 @@ app.post('/api/drugs', async (req, res) => {
 app.get('/api/test-items', async (req, res) => {
   try {
     const { drugId, drugName } = req.query
-    let sql = 'SELECT ti.*, d.name as drug_name FROM test_items ti LEFT JOIN drugs d ON ti.drug_id = d.id'
+    let sql = "SELECT ti.*, d.name as drug_name, d.spec as drug_spec FROM test_items ti LEFT JOIN drugs d ON ti.drug_id = d.id"
     const params = []
 
+    const drugIds = []
     if (drugId) {
-      sql += ' WHERE ti.id IN (SELECT DISTINCT test_item_id FROM test_data WHERE drug_id = ?)'
-      params.push(drugId)
+      drugIds.push(drugId)
     } else if (drugName) {
-      sql += ' WHERE ti.id IN (SELECT DISTINCT test_item_id FROM test_data td JOIN drugs d2 ON td.drug_id = d2.id WHERE d2.name = ?)'
-      params.push(drugName)
+      const [matched] = await pool.execute('SELECT id FROM drugs WHERE name = ?', [drugName])
+      for (const m of matched) drugIds.push(m.id)
+    }
+
+    if (drugIds.length) {
+      sql += ` WHERE (ti.drug_id IN (${drugIds.map(() => '?').join(',')})`
+      for (const id of drugIds) params.push(id)
+
+      sql += ` OR (ti.drug_id IS NULL AND ti.name NOT IN (SELECT name FROM test_items WHERE drug_id IN (${drugIds.map(() => '?').join(',')}))))`
+      for (const id of drugIds) params.push(id)
     }
 
     sql += ' ORDER BY ti.id ASC'
     const [rows] = await pool.execute(sql, params)
 
-    if (drugId) {
-      const [d] = await pool.execute('SELECT name FROM drugs WHERE id = ?', [drugId])
-      if (d.length) {
-        for (const r of rows) r.drug_name = d[0].name
+    if (drugIds.length) {
+      // 从 drugs 表获取品种全名+规格
+      if (drugId) {
+        const [d] = await pool.execute('SELECT name, spec FROM drugs WHERE id = ?', [drugId])
+        if (d.length) {
+          for (const r of rows) {
+            r.drug_name = d[0].name
+            r.drug_spec = d[0].spec
+          }
+        }
+      } else {
+        // 按 drug_id 补名称
+        const drugMap = {}
+        for (const r of rows) {
+          if (r.drug_id && !drugMap[r.drug_id]) drugMap[r.drug_id] = true
+        }
+        const ids = Object.keys(drugMap)
+        if (ids.length) {
+          const [dr] = await pool.execute(`SELECT id, name, spec FROM drugs WHERE id IN (${ids.join(',')})`)
+          const nameMap = Object.fromEntries(dr.map(x => [x.id, { name: x.name, spec: x.spec }]))
+          for (const r of rows) {
+            if (r.drug_id && nameMap[r.drug_id]) {
+              r.drug_name = nameMap[r.drug_id].name
+              r.drug_spec = nameMap[r.drug_id].spec
+            }
+          }
+        }
       }
-    } else if (drugName) {
-      for (const r of rows) r.drug_name = drugName
     } else {
       // 无筛选：为全局项目补 drug_name
       const globalItems = rows.filter(r => !r.drug_name)
@@ -784,13 +839,7 @@ app.get('/api/test-items', async (req, res) => {
       }
     }
 
-    const seen = new Set()
-    const data = rows.filter(r => {
-      if (seen.has(r.name)) return false
-      seen.add(r.name)
-      return true
-    })
-    res.json({ success: true, data })
+    res.json({ success: true, data: rows })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
   }
@@ -810,6 +859,18 @@ app.post('/api/test-items', async (req, res) => {
 app.put('/api/test-items/:id', async (req, res) => {
   try {
     const { name, drugId, unit, lowerLimit, upperLimit } = req.body
+    // 如果编辑的是全局项目(drug_id IS NULL)且指定了品种，则创建一份品种专属副本而非原地修改
+    if (drugId) {
+      const [[item]] = await pool.execute('SELECT drug_id FROM test_items WHERE id = ?', [req.params.id])
+      if (item && item.drug_id === null) {
+        const [r] = await pool.execute(
+          'INSERT INTO test_items (name, drug_id, unit, lower_limit, upper_limit) VALUES (?,?,?,?,?)',
+          [name, drugId, unit, lowerLimit, upperLimit]
+        )
+        res.json({ success: true, id: r.insertId })
+        return
+      }
+    }
     await pool.execute('UPDATE test_items SET name=?, drug_id=?, unit=?, lower_limit=?, upper_limit=? WHERE id=?',
       [name, drugId || null, unit, lowerLimit, upperLimit, req.params.id])
     res.json({ success: true })
@@ -1148,21 +1209,15 @@ app.post('/api/data/import', dataUpload.single('file'), async (req, res) => {
     try {
       const itemMap = {}
       const drugId = req.body.drugId || null
-      let drugName = null
-      if (drugId) {
-        const [drugRows] = await conn.execute('SELECT name FROM drugs WHERE id = ?', [drugId])
-        if (drugRows.length) drugName = drugRows[0].name
-      }
       for (const name of itemNames) {
-        const [existing] = drugName
+        const [existing] = drugId
           ? await conn.execute(`
             SELECT ti.id, ti.lower_limit, ti.upper_limit
             FROM test_items ti
-            LEFT JOIN drugs d ON ti.drug_id = d.id
-            WHERE ti.name = ? AND (d.name = ? OR ti.drug_id IS NULL)
+            WHERE ti.name = ? AND (ti.drug_id = ? OR ti.drug_id IS NULL)
             ORDER BY ti.drug_id IS NULL
             LIMIT 1
-          `, [name, drugName])
+          `, [name, drugId])
           : await conn.execute('SELECT id, lower_limit, upper_limit FROM test_items WHERE name = ?', [name])
         if (existing.length) {
           itemMap[name] = existing[0].id
@@ -1441,9 +1496,12 @@ app.post('/api/test-data/validate', async (req, res) => {
     const { drugId, testItemId, year } = req.body || {}
     let sql = `
       SELECT td.id, td.drug_id, td.test_item_id, td.result,
-             ti.lower_limit, ti.upper_limit, ti.unit
+             COALESCE(ti_drug.lower_limit, ti.lower_limit) as lower_limit,
+             COALESCE(ti_drug.upper_limit, ti.upper_limit) as upper_limit,
+             COALESCE(ti_drug.unit, ti.unit) as unit
       FROM test_data td
       JOIN test_items ti ON td.test_item_id = ti.id
+      LEFT JOIN test_items ti_drug ON ti_drug.name = ti.name AND ti_drug.drug_id = td.drug_id
       WHERE 1=1
     `
     const params = []
@@ -1457,7 +1515,7 @@ app.post('/api/test-data/validate', async (req, res) => {
     for (const row of rows) {
       const rawVal = parseFloat(row.result)
       if (isNaN(rawVal)) continue
-      const val = row.unit === '%' ? rawVal * 100 : rawVal
+      const val = row.unit === '%' ? parseFloat((rawVal * 100).toFixed(10)) : rawVal
       const lo = row.lower_limit !== '' && row.lower_limit !== null ? parseFloat(row.lower_limit) : null
       const hi = row.upper_limit !== '' && row.upper_limit !== null ? parseFloat(row.upper_limit) : null
       let status = 'pass'
@@ -1486,7 +1544,7 @@ app.post('/api/test-data/validate', async (req, res) => {
       const vals = group.map(r => {
         if (r.result === '未检出') return null
         const n = parseFloat(r.result)
-        return isNaN(n) ? null : (r.unit === '%' ? n * 100 : n)
+        return isNaN(n) ? null : (r.unit === '%' ? parseFloat((n * 100).toFixed(10)) : n)
       }).filter(v => v !== null)
       if (vals.length < 2) continue
       const sum = vals.reduce((a, b) => a + b, 0)
@@ -1501,7 +1559,7 @@ app.post('/api/test-data/validate', async (req, res) => {
         const raw = row.result === '未检出' ? '0' : row.result
         const n = parseFloat(raw)
         if (isNaN(n)) continue
-        const v = row.unit === '%' ? n * 100 : n
+        const v = row.unit === '%' ? parseFloat((n * 100).toFixed(10)) : n
         const chkUcl = !onlyLower && v > ucl
         const chkLcl = !onlyUpper && v < lcl
         const isOot = chkUcl || chkLcl

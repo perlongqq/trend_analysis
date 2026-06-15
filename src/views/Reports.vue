@@ -62,7 +62,7 @@
             <label>品种筛选</label>
             <select v-model="searchDrug">
               <option value="">全部品种</option>
-              <option v-for="d in filteredDrugs" :key="d.id" :value="d.id">{{ d.name }}</option>
+              <option v-for="d in filteredDrugs" :key="d.id" :value="d.id">{{ d.name }}{{ d.spec ? ' ' + d.spec : '' }}</option>
             </select>
           </div>
           <div class="search-group">

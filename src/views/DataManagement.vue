@@ -77,7 +77,7 @@
             <tbody>
               <tr v-for="row in pagedData" :key="row.id" :class="{ 'row-selected': selectedIds.has(row.id) }">
                 <td><input type="checkbox" :checked="selectedIds.has(row.id)" @change="toggleRow(row.id)"></td>
-                <td>{{ row.drug_name || '-' }}</td>
+                <td>{{ row.drug_name || '-' }}{{ row.drug_spec ? ' ' + row.drug_spec : '' }}</td>
                 <td>{{ row.batch_number }}</td>
                 <td>{{ row.report_number || '-' }}</td>
                 <td>{{ row.test_date || '-' }}</td>
