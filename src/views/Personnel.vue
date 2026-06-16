@@ -147,6 +147,41 @@
               </tbody>
             </table>
           </div>
+
+          <div class="section-divider"></div>
+
+          <div class="table-card">
+            <div class="table-header">
+              <h3><i class="fas fa-history"></i> 登录记录</h3>
+            </div>
+            <div class="log-table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>序号</th>
+                    <th>用户名</th>
+                    <th>登录时间</th>
+                    <th>IP地址</th>
+                    <th>状态</th>
+                    <th>失败原因</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="(log, idx) in loginLogs" :key="log.id">
+                    <td>{{ idx + 1 }}</td>
+                    <td>{{ log.username }}</td>
+                    <td>{{ log.login_time }}</td>
+                    <td>{{ log.ip_address }}</td>
+                    <td><span class="status-dot" :class="log.success ? 'green' : 'red'"></span>{{ log.success ? '成功' : '失败' }}</td>
+                    <td>{{ log.fail_reason || '-' }}</td>
+                  </tr>
+                  <tr v-if="loginLogs.length === 0">
+                    <td colspan="6" style="text-align:center;padding:40px;color:#90a4ae">暂无登录记录</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
         </template>
       </div>
     </div>
@@ -228,7 +263,7 @@ import { ref, computed, onMounted } from 'vue'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
 import { isAdmin as checkAdmin, roleOptions, roleLabel } from '../role.js'
-import { fetchPersonnel, createPersonnel, updatePersonnel, deletePersonnel, fetchDepartments, changePassword, fetchCurrentUser, resetPassword } from '../utils/api.js'
+import { fetchPersonnel, createPersonnel, updatePersonnel, deletePersonnel, fetchDepartments, changePassword, fetchCurrentUser, resetPassword, fetchLoginLogs } from '../utils/api.js'
 
 const data = ref([])
 const departments = ref([])
@@ -241,6 +276,8 @@ const editingId = ref(null)
 const profileSaving = ref(false)
 const list = ref([])
 const filters = ref({ department: '', status: '', keyword: '' })
+const loginLogs = ref([])
+const logTotal = ref(0)
 const showDialog = ref(false)
 const isEdit = ref(false)
 
@@ -270,8 +307,19 @@ onMounted(async () => {
   if (isAdmin.value) {
     await loadDepartments()
     await loadData()
+    await loadLoginLogs()
   }
 })
+
+async function loadLoginLogs() {
+  try {
+    const res = await fetchLoginLogs({ limit: 100 })
+    if (res.success) {
+      loginLogs.value = res.data
+      logTotal.value = res.total
+    }
+  } catch {}
+}
 
 async function loadCurrentUser() {
   try {
@@ -521,4 +569,5 @@ tr:hover { background: #fafafa; }
 .btn-cancel { padding: 9px 20px; border: 1px solid #e0e0e0; border-radius: 8px; background: white; font-size: 13px; cursor: pointer; }
 .btn-save-md { padding: 9px 20px; border: none; border-radius: 8px; background: linear-gradient(135deg, #1a237e, #3949ab); color: white; font-size: 13px; font-weight: 600; cursor: pointer; }
 .btn-save-md:disabled { opacity: 0.7; cursor: not-allowed; }
+.log-table-wrap { max-height: 400px; overflow-y: auto; }
 </style>

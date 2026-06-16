@@ -68,16 +68,43 @@ app.get('/api/auth/check', async (req, res) => {
 app.post('/api/login', async (req, res) => {
   try {
     const { username, password } = req.body
+    const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip || req.socket.remoteAddress
     const [rows] = await pool.execute(
       'SELECT id, username, password, real_name, role FROM users WHERE username = ?',
       [username]
     )
     if (rows.length > 0 && await bcrypt.compare(password, rows[0].password)) {
+      await pool.execute(
+        'INSERT INTO login_logs (username, login_time, ip_address, success) VALUES (?, NOW(), ?, 1)',
+        [username, ip]
+      )
       const { password: _, ...data } = rows[0]
+      data.defaultPassword = password === '123456'
       res.json({ success: true, data })
     } else {
+      const reason = rows.length === 0 ? '用户不存在' : '密码错误'
+      await pool.execute(
+        'INSERT INTO login_logs (username, login_time, ip_address, success, fail_reason) VALUES (?, NOW(), ?, 0, ?)',
+        [username, ip, reason]
+      )
       res.json({ success: false, message: '用户名或密码错误' })
     }
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 获取登录记录
+app.get('/api/login-logs', async (req, res) => {
+  try {
+    const pageLimit = Math.min(parseInt(req.query.limit) || 100, 500)
+    const pageOffset = parseInt(req.query.offset) || 0
+    const [rows] = await pool.query(
+      'SELECT id, username, login_time, ip_address, success, fail_reason FROM login_logs ORDER BY login_time DESC LIMIT ? OFFSET ?',
+      [pageLimit, pageOffset]
+    )
+    const [[{ total }]] = await pool.query('SELECT COUNT(*) as total FROM login_logs')
+    res.json({ success: true, data: rows, total })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
   }
@@ -1452,6 +1479,17 @@ app.post('/api/init-database', async (req, res) => {
         PRIMARY KEY (id),
         KEY rule_id (rule_id),
         CONSTRAINT alert_events_ibfk_1 FOREIGN KEY (rule_id) REFERENCES alert_rules (id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS login_logs (
+        id int NOT NULL AUTO_INCREMENT,
+        username varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
+        login_time datetime DEFAULT CURRENT_TIMESTAMP,
+        ip_address varchar(45) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        success tinyint(1) DEFAULT '0',
+        fail_reason varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        PRIMARY KEY (id),
+        KEY username (username)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
     ]
 

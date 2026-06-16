@@ -13,7 +13,8 @@
         </div>
         <div class="input-group">
           <i class="fas fa-lock"></i>
-          <input type="password" placeholder="请输入密码" v-model="password" @focus="errorMsg = ''">
+          <input :type="showPassword ? 'text' : 'password'" placeholder="请输入密码" v-model="password" @focus="errorMsg = ''">
+          <i class="fas" :class="showPassword ? 'fa-eye-slash' : 'fa-eye'" @click="showPassword = !showPassword"></i>
         </div>
         <p class="error-msg" v-if="errorMsg">{{ errorMsg }}</p>
         <div class="options">
@@ -42,6 +43,7 @@ const route = useRoute()
 
 const username = ref('')
 const password = ref('')
+const showPassword = ref(false)
 const remember = ref(true)
 const errorMsg = ref('')
 const loading = ref(false)
@@ -78,7 +80,12 @@ async function handleLogin() {
       if (remember.value) {
         localStorage.setItem('remembered_user', username.value.trim())
       }
-      router.push('/dashboard')
+      if (res.data.defaultPassword) {
+        alert('您使用的是默认密码（123456），请修改密码以确保账户安全。')
+        router.push('/personnel')
+      } else {
+        router.push('/dashboard')
+      }
     } else {
       errorMsg.value = res.message || '用户名或密码错误'
       loading.value = false
@@ -144,13 +151,22 @@ function forgotPwd() {
 }
 .input-group input {
   width: 100%;
-  padding: 14px 15px 14px 48px;
+  padding: 14px 48px 14px 48px;
   border: 2px solid #e3f2fd;
   border-radius: 12px;
   font-size: 14px;
   transition: all 0.3s;
   outline: none;
   box-sizing: border-box;
+}
+.input-group .fa-eye, .input-group .fa-eye-slash {
+  left: auto;
+  right: 18px;
+  cursor: pointer;
+  color: #90a4ae;
+}
+.input-group .fa-eye:hover, .input-group .fa-eye-slash:hover {
+  color: #1a237e;
 }
 .input-group input:focus {
   border-color: #1a237e;

@@ -49,7 +49,7 @@
             </select>
           </div>
           <button class="tool-btn" @click="loadData"><i class="fas fa-search"></i> 查询</button>
-          <button class="tool-btn validate-btn" @click="validateData" :disabled="validating"><i class="fas fa-check-double"></i> {{ validating ? '校验中...' : '校验数据是否合格' }}</button>
+          <button v-if="canManageData" class="tool-btn validate-btn" @click="validateData" :disabled="validating"><i class="fas fa-check-double"></i> {{ validating ? '校验中...' : '校验数据是否合格' }}</button>
           <button class="tool-btn export-btn" @click="exportData" :disabled="!filterDrugId || exporting"><i class="fas fa-file-excel"></i> {{ exporting ? '导出中...' : '导出Excel' }}</button>
         </div>
 
@@ -57,7 +57,7 @@
           <div class="table-header">
             <h3><i class="fas fa-table"></i> 检验数据 <span style="font-size:13px;color:#90a4ae;font-weight:400">（共 {{ dataList.length }} 条）</span></h3>
             <div style="display:flex;align-items:center;gap:12px">
-              <button v-if="selectedIds.size > 0" class="btn-cancel" style="padding:6px 14px;font-size:12px;color:#c62828;border-color:#ffcdd2" @click="handleBatchDelete">删除所选 ({{ selectedIds.size }})</button>
+              <button v-if="canManageData && selectedIds.size > 0" class="btn-cancel" style="padding:6px 14px;font-size:12px;color:#c62828;border-color:#ffcdd2" @click="handleBatchDelete">删除所选 ({{ selectedIds.size }})</button>
               <div class="page-size">
                 <span>每页</span>
                 <select v-model="pageSize" @change="currentPage = 1">
@@ -72,11 +72,11 @@
           </div>
           <table>
             <thead>
-              <tr><th style="width:36px"><input type="checkbox" :checked="allSelected" @change="toggleAll"></th><th>品名</th><th>批号</th><th>报告书编号</th><th>报告日期</th><th>检验项目</th><th>单位</th><th>标准范围</th><th>结果</th><th>操作</th></tr>
+              <tr><th style="width:36px" v-if="canManageData"><input type="checkbox" :checked="allSelected" @change="toggleAll"></th><th>品名</th><th>批号</th><th>报告书编号</th><th>报告日期</th><th>检验项目</th><th>单位</th><th>标准范围</th><th>结果</th><th v-if="canManageData">操作</th></tr>
             </thead>
             <tbody>
               <tr v-for="row in pagedData" :key="row.id" :class="{ 'row-selected': selectedIds.has(row.id) }">
-                <td><input type="checkbox" :checked="selectedIds.has(row.id)" @change="toggleRow(row.id)"></td>
+                <td v-if="canManageData"><input type="checkbox" :checked="selectedIds.has(row.id)" @change="toggleRow(row.id)"></td>
                 <td>{{ row.drug_name || '-' }}{{ row.drug_spec ? ' ' + row.drug_spec : '' }}</td>
                 <td>{{ row.batch_number }}</td>
                 <td>{{ row.report_number || '-' }}</td>
@@ -85,19 +85,19 @@
                 <td>{{ row.unit || '-' }}</td>
                 <td>{{ row.lower_limit && row.upper_limit ? row.lower_limit + (row.unit||'') + '~' + row.upper_limit + (row.unit||'') : row.lower_limit ? '≥' + row.lower_limit + (row.unit||'') : row.upper_limit ? '≤' + row.upper_limit + (row.unit||'') : '应符合规定' }}</td>
                 <td><strong>{{ row.result }}</strong></td>
-                <td>
+                <td v-if="canManageData">
                   <button class="action-link" @click="openEdit(row)" title="编辑"><i class="fas fa-edit"></i></button>
                   <button class="action-link danger" @click="handleDelete(row)" title="删除"><i class="fas fa-trash"></i></button>
                 </td>
               </tr>
               <tr v-if="pagedData.length === 0">
-                <td colspan="10" style="text-align:center;padding:40px;color:#90a4ae">暂无数据</td>
+                <td :colspan="canManageData ? 10 : 8" style="text-align:center;padding:40px;color:#90a4ae">暂无数据</td>
               </tr>
             </tbody>
           </table>
           <div class="pagination">
             <div class="pagination-left">
-              <div v-if="selectedIds.size > 0" class="batch-inline">
+              <div v-if="canManageData && selectedIds.size > 0" class="batch-inline">
                 <span>已选 {{ selectedIds.size }} 条</span>
                 <button class="btn-cancel" style="padding:4px 12px;font-size:12px;color:#c62828;border-color:#ffcdd2" @click="handleBatchDelete">批量删除</button>
               </div>
@@ -114,9 +114,9 @@
           </div>
         </div>
 
-        <div class="divider" style="margin-top:30px"><span>手动录入</span></div>
+        <div class="divider" style="margin-top:30px" v-if="canManageData"><span>手动录入</span></div>
 
-        <div class="manual-card">
+        <div class="manual-card" v-if="canManageData">
           <div class="form-row">
             <div class="form-group"><label>分类</label>
               <select v-model="manualCategory" @change="manualCategoryChanged">
@@ -154,9 +154,9 @@
           </div>
         </div>
 
-        <div class="divider" style="margin-top:40px"><span>数据导入</span></div>
+        <div v-if="canManageData" class="divider" style="margin-top:40px"><span>数据导入</span></div>
 
-        <div class="format-card">
+        <div v-if="canManageData" class="format-card">
           <h3><i class="fas fa-info-circle"></i> 文件格式说明</h3>
           <div class="table-preview">
             <table>
@@ -171,7 +171,7 @@
           <p>第一行为检验项目表头，第二行为该品种对应项目的标准范围（支持 ≥、≤、～/～ 格式），从第三行开始为检验数据。第一列为批号，第二列为报告书编号，第三列为报告日期（YYYYMMDD）</p>
         </div>
 
-        <div class="upload-card">
+        <div v-if="canManageData" class="upload-card">
           <div class="upload-area" @drop.prevent="handleDrop" @dragover.prevent @click="$refs.fileInput.click()">
             <i class="fas fa-cloud-upload-alt"></i>
             <h3>拖拽 Excel/CSV 文件到此处，或点击选择</h3>
@@ -204,15 +204,15 @@
           </div>
         </div>
 
-        <div class="result-msg" v-if="importResultMsg" :class="importResultOk ? 'success' : 'error'">{{ importResultMsg }}</div>
-        <div class="result-details" :class="importResultOk ? 'success' : 'error'" v-if="importResultDetails.length">
+        <div v-if="canManageData && importResultMsg" class="result-msg" :class="importResultOk ? 'success' : 'error'">{{ importResultMsg }}</div>
+        <div v-if="canManageData && importResultDetails.length" class="result-details" :class="importResultOk ? 'success' : 'error'">
           <div v-for="(line, idx) in importResultDetails" :key="idx" :class="line.startsWith('  └') ? 'detail-line' : 'file-line'">{{ line }}</div>
         </div>
 
-        <div class="table-card" style="margin-top:20px">
+        <div v-if="canManageData" class="table-card" style="margin-top:20px">
           <div class="table-header">
             <h3><i class="fas fa-history"></i> 导入历史</h3>
-            <button class="clear-btn" @click="clearImports" v-if="imports.length"><i class="fas fa-trash-alt"></i> 清除记录</button>
+            <button v-if="canManageData && imports.length" class="clear-btn" @click="clearImports"><i class="fas fa-trash-alt"></i> 清除记录</button>
           </div>
           <table>
             <thead><tr><th>文件名</th><th>数据条数</th><th>批次数量</th><th>导入时间</th></tr></thead>
@@ -271,6 +271,7 @@
 import { ref, computed, onMounted } from 'vue'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
+import { canManage } from '../role.js'
 
 const imports = ref([])
 const drugs = ref([])
@@ -308,6 +309,13 @@ function drugsForFile(sf) {
 const hasValidFiles = computed(() =>
   selectedFiles.value.length > 0 && selectedFiles.value.some(sf => sf.drugId)
 )
+
+const canManageData = computed(() => {
+  try {
+    const user = JSON.parse(localStorage.getItem('current_user'))
+    return canManage(user?.role)
+  } catch { return false }
+})
 
 const allSelected = computed(() =>
   pagedData.value.length > 0 && pagedData.value.every(r => selectedIds.value.has(r.id))

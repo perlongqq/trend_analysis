@@ -167,6 +167,11 @@ export function fetchBatches(drugId) {
   return request(`/batches?drugId=${drugId}`)
 }
 
+export function fetchLoginLogs(params = {}) {
+  const q = new URLSearchParams(params).toString()
+  return request(`/login-logs?${q}`)
+}
+
 // === Categories API ===
 export function createCategory(name) {
   return request('/drug-categories', { method: 'POST', body: JSON.stringify({ name }) })

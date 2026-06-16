@@ -14,7 +14,7 @@
       <router-link v-if="canManage" to="/test-items" class="nav-item" :class="{ active: $route.path === '/test-items' }">
         <i class="fas fa-vial"></i> 检验项目管理
       </router-link>
-      <router-link v-if="canManage" to="/data" class="nav-item" :class="{ active: $route.path === '/data' }">
+      <router-link to="/data" class="nav-item" :class="{ active: $route.path === '/data' }">
         <i class="fas fa-database"></i> 检验数据管理
       </router-link>
       <router-link to="/reports" class="nav-item" :class="{ active: $route.path === '/reports' }">
