@@ -1,10 +1,21 @@
 const BASE = '/api'
 
 async function request(url, options = {}) {
-  const res = await fetch(BASE + url, {
-    headers: { 'Content-Type': 'application/json', ...options.headers },
-    ...options,
-  })
+  const token = localStorage.getItem('auth_token')
+  const headers = { ...options.headers }
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`
+  }
+  if (!(options.body instanceof FormData)) {
+    headers['Content-Type'] = 'application/json'
+  }
+  const res = await fetch(BASE + url, { ...options, headers })
+  if (res.status === 401) {
+    localStorage.removeItem('auth_token')
+    localStorage.removeItem('current_user')
+    window.location.href = '/login'
+    throw new Error('登录已过期')
+  }
   return res.json()
 }
 
@@ -80,15 +91,15 @@ export function fetchDepartments() {
   return request('/personnel-departments')
 }
 
-export function changePassword(username, oldPassword, newPassword) {
+export function changePassword(oldPassword, newPassword) {
   return request('/user/password', {
     method: 'PUT',
-    body: JSON.stringify({ username, oldPassword, newPassword }),
+    body: JSON.stringify({ oldPassword, newPassword }),
   })
 }
 
-export function fetchCurrentUser(username) {
-  return request(`/user/me?username=${encodeURIComponent(username)}`)
+export function fetchCurrentUser() {
+  return request('/user/me')
 }
 
 // === Drugs API ===
@@ -117,14 +128,14 @@ export function fetchDrugNames() {
   return request('/drug-names')
 }
 
-export function fetchUserPreferences(username) {
-  return request(`/user/preferences?username=${encodeURIComponent(username)}`)
+export function fetchUserPreferences() {
+  return request('/user/preferences')
 }
 
-export function saveUserPreferences(username, preferences) {
+export function saveUserPreferences(preferences) {
   return request('/user/preferences', {
     method: 'PUT',
-    body: JSON.stringify({ username, preferences }),
+    body: JSON.stringify({ preferences }),
   })
 }
 
@@ -167,7 +178,7 @@ export function fetchReports() {
 }
 
 export function uploadReport(formData) {
-  return fetch('/api/reports/upload', { method: 'POST', body: formData })
+  return authFetch('/api/reports/upload', { method: 'POST', body: formData })
 }
 
 export function deleteReport(id) {
@@ -197,11 +208,11 @@ export function deleteCategory(id) {
 }
 
 export function uploadAvatar(formData) {
-  return fetch('/api/user/avatar', { method: 'POST', body: formData }).then(r => r.json())
+  return authFetch('/api/user/avatar', { method: 'POST', body: formData })
 }
 
-export function fetchAvatar(username) {
-  return request(`/user/avatar?username=${encodeURIComponent(username)}`)
+export function fetchAvatar() {
+  return request('/user/avatar')
 }
 
 export function fetchQualityStandard(drugId) {
@@ -212,8 +223,35 @@ export function saveQualityStandard(drugId, content) {
   return request(`/quality-standard/${drugId}`, { method: 'PUT', body: JSON.stringify({ content }) })
 }
 
+function authHeaders() {
+  const headers = {}
+  const token = localStorage.getItem('auth_token')
+  if (token) headers['Authorization'] = `Bearer ${token}`
+  return headers
+}
+
+export function authFetch(url, options = {}) {
+  const headers = { ...options.headers, ...authHeaders() }
+  return fetch(url, { ...options, headers }).then(r => {
+    if (r.status === 401) { localStorage.removeItem('auth_token'); localStorage.removeItem('current_user'); window.location.href = '/login'; throw new Error('登录已过期') }
+    return r.json()
+  })
+}
+
+export function authDownload(url) {
+  return fetch(url, { headers: authHeaders() }).then(async r => {
+    if (r.status === 401) { localStorage.removeItem('auth_token'); localStorage.removeItem('current_user'); window.location.href = '/login'; throw new Error('登录已过期') }
+    if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.message || '下载失败') }
+    const blob = await r.blob()
+    const disposition = r.headers.get('Content-Disposition') || ''
+    const match = disposition.match(/filename\*?=(?:UTF-8'')?([^;\s]+)/)
+    const fileName = match ? decodeURIComponent(match[1]) : 'export.xlsx'
+    return { blob, fileName }
+  })
+}
+
 export function uploadQualityStandardFile(drugId, formData) {
-  return fetch(`/api/quality-standard/${drugId}/upload`, { method: 'POST', body: formData }).then(r => r.json())
+  return authFetch(`/api/quality-standard/${drugId}/upload`, { method: 'POST', body: formData })
 }
 
 export function deleteQualityStandardFile(fileId) {

@@ -403,7 +403,7 @@ async function loadDisplayPrefs() {
     }
     const user = JSON.parse(localStorage.getItem('current_user'))
     if (user) {
-      const res = await fetchUserPreferences(user.username)
+      const res = await fetchUserPreferences()
       if (res.success && res.data && res.data.theme) {
         displayPrefs.value.theme = res.data.theme
         localStorage.setItem('trend-prefs', JSON.stringify(displayPrefs.value))
@@ -432,6 +432,7 @@ async function saveProfile() {
     } else {
       alert('账号不存在或已被删除，无法保存。请重新登录。')
       localStorage.removeItem('current_user')
+      localStorage.removeItem('auth_token')
       window.location.href = '/login'
       return
     }
@@ -439,7 +440,7 @@ async function saveProfile() {
     // Handle password change
     const pw = passwordForm.value
     if (pw.oldPassword && pw.newPassword) {
-      const pwRes = await changePassword(user.username, pw.oldPassword, pw.newPassword)
+      const pwRes = await changePassword(pw.oldPassword, pw.newPassword)
       if (pwRes.success) {
         alert('密码修改成功')
         passwordForm.value = { oldPassword: '', newPassword: '' }
@@ -573,7 +574,7 @@ async function loadAvatar() {
   try {
     const user = JSON.parse(localStorage.getItem('current_user'))
     if (user) {
-      const res = await fetchAvatar(user.username)
+      const res = await fetchAvatar()
       if (res.success && res.data.avatar) {
         avatarUrl.value = res.data.avatar
       }
@@ -586,7 +587,7 @@ async function saveDisplayPrefs() {
   try {
     const user = JSON.parse(localStorage.getItem('current_user'))
     if (!user) { alert('未登录'); return }
-    const res = await saveUserPreferences(user.username, displayPrefs.value)
+    const res = await saveUserPreferences(displayPrefs.value)
     if (res.success) {
       localStorage.setItem('trend-prefs', JSON.stringify(displayPrefs.value))
       alert('显示设置已保存')

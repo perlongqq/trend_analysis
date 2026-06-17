@@ -272,6 +272,7 @@ import { ref, computed, onMounted } from 'vue'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
 import { canManage } from '../role.js'
+import { authFetch, authDownload } from '../utils/api.js'
 
 const imports = ref([])
 const drugs = ref([])
@@ -346,7 +347,7 @@ async function filterDrugChanged() {
   filterTestItemId.value = ''
   filterTestItemOptions.value = []
   if (filterDrugId.value) {
-    const res = await fetch(`/api/test-items?drugId=${filterDrugId.value}`).then(r => r.json())
+    const res = await authFetch(`/api/test-items?drugId=${filterDrugId.value}`)
     if (res.success) filterTestItemOptions.value = res.data
   }
   loadData()
@@ -408,7 +409,7 @@ function manualCategoryChanged() {
 async function onDrugChange() {
   manualItemOptions.value = []
   if (!manual.value.drugId) return
-  const res = await fetch(`/api/test-items?drugId=${manual.value.drugId}`).then(r => r.json())
+  const res = await authFetch(`/api/test-items?drugId=${manual.value.drugId}`)
   if (res.success) manualItemOptions.value = res.data
 }
 
@@ -448,7 +449,7 @@ async function saveManual() {
       if (item.unit === '%' && !isNaN(parseFloat(result))) {
         result = String(parseFloat((parseFloat(result) / 100).toFixed(10)))
       }
-      await fetch('/api/test-data', {
+      await authFetch('/api/test-data', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -458,7 +459,7 @@ async function saveManual() {
           report_number: manual.value.reportNo.trim(),
           test_date: manual.value.testDate,
           result: result,
-          tester: JSON.parse(localStorage.getItem('current_user') || '{}').username || 'admin'
+          tester: (JSON.parse(localStorage.getItem('current_user') || '{}').username) || 'admin'
         })
       })
     }
@@ -476,8 +477,8 @@ async function saveManual() {
 onMounted(async () => {
   await loadImports()
   const [drugRes, catRes] = await Promise.all([
-    fetch('/api/drugs').then(r => r.json()),
-    fetch('/api/drug-categories').then(r => r.json())
+    authFetch('/api/drugs'),
+    authFetch('/api/drug-categories')
   ])
   if (drugRes.success) { drugs.value = drugRes.data; manualDrugs.value = drugRes.data }
   if (catRes.success) categories.value = catRes.data
@@ -486,15 +487,14 @@ onMounted(async () => {
 })
 
 async function loadImports() {
-  const res = await fetch('/api/data/imports')
-  const data = await res.json()
+  const data = await authFetch('/api/data/imports')
   if (data.success) imports.value = data.data
 }
 
 async function clearImports() {
   if (!confirm('确定清除所有导入历史记录？')) return
   try {
-    const r = await (await fetch('/api/data/imports', { method: 'DELETE' })).json()
+    const r = await authFetch('/api/data/imports', { method: 'DELETE' })
     if (r.success) { imports.value = []; alert(r.message) }
     else alert(r.message || '清除失败')
   } catch { alert('清除失败') }
@@ -506,8 +506,7 @@ async function loadData() {
   if (filterDrugId.value) params.set('drugId', filterDrugId.value)
   if (filterTestItemId.value) params.set('testItemId', filterTestItemId.value)
   if (filterYear.value) params.set('year', filterYear.value)
-  const res = await fetch(`/api/test-data/manage?${params}`)
-  const d = await res.json()
+  const d = await authFetch(`/api/test-data/manage?${params}`)
   if (d.success) {
     if (filterCategory.value && !filterDrugId.value) {
       const catDrugIds = new Set(drugs.value.filter(d => d.category === filterCategory.value).map(d => d.id))
@@ -576,8 +575,7 @@ async function handleImport() {
     fd.append('file', sf.file)
     fd.append('drugId', sf.drugId)
     try {
-      const r = await fetch('/api/data/import', { method: 'POST', body: fd })
-      const d = await r.json()
+      const d = await authFetch('/api/data/import', { method: 'POST', body: fd })
       if (d.success) {
         successCount++; details.push(`${sf.file.name}: ${d.message}`)
         if (d.errors && d.errors.length) {
@@ -618,12 +616,11 @@ async function handleEditSave() {
     delete body.unit
     // oot 转为整数
     body.oot = body.oot ? 1 : 0
-    const r = await fetch(`/api/test-data/${body.id}`, {
+    const d = await authFetch(`/api/test-data/${body.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     })
-    const d = await r.json()
     if (d.success) { showEdit.value = false; await loadData() }
     else alert(d.message)
   } catch { alert('保存失败') }
@@ -633,8 +630,7 @@ async function handleEditSave() {
 async function handleDelete(row) {
   if (!confirm(`确定要删除批号「${row.batch_number}」的这条数据吗？`)) return
   try {
-    const r = await fetch(`/api/test-data/${row.id}`, { method: 'DELETE' })
-    const d = await r.json()
+    const d = await authFetch(`/api/test-data/${row.id}`, { method: 'DELETE' })
     if (d.success) await loadData()
     else alert(d.message)
   } catch { alert('删除失败') }
@@ -646,8 +642,7 @@ async function handleBatchDelete() {
   let success = 0; let fail = 0
   for (const id of selectedIds.value) {
     try {
-      const r = await fetch(`/api/test-data/${id}`, { method: 'DELETE' })
-      const d = await r.json()
+      const d = await authFetch(`/api/test-data/${id}`, { method: 'DELETE' })
       if (d.success) success++; else fail++
     } catch { fail++ }
   }
@@ -664,11 +659,11 @@ async function validateData() {
     if (filterDrugId.value) body.drugId = filterDrugId.value
     if (filterTestItemId.value) body.testItemId = filterTestItemId.value
     if (filterYear.value) body.year = filterYear.value
-    const r = await (await fetch('/api/test-data/validate', {
+    const r = await authFetch('/api/test-data/validate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
-    })).json()
+    })
     resultMsg.value = r.message
     resultOk.value = r.success
     if (r.success) await loadData()
@@ -683,16 +678,7 @@ async function exportData() {
   if (!filterDrugId.value) { alert('请先选择品种'); return }
   exporting.value = true
   try {
-    const res = await fetch(`/api/test-data/export?drugId=${filterDrugId.value}`)
-    if (!res.ok) {
-      const d = await res.json().catch(() => ({}))
-      alert(d.message || '导出失败')
-      return
-    }
-    const blob = await res.blob()
-    const disposition = res.headers.get('Content-Disposition') || ''
-    const match = disposition.match(/filename\*?=(?:UTF-8'')?([^;\s]+)/)
-    const fileName = match ? decodeURIComponent(match[1]) : '导出数据.xlsx'
+    const { blob, fileName } = await authDownload(`/api/test-data/export?drugId=${filterDrugId.value}`)
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url

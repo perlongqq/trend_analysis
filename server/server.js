@@ -3,14 +3,46 @@ import mysql from 'mysql2/promise'
 import cors from 'cors'
 import bcrypt from 'bcrypt'
 import mammoth from 'mammoth'
+import jwt from 'jsonwebtoken'
 
 const SALT_ROUNDS = 10
+const JWT_SECRET = process.env.JWT_SECRET || 'trend-analysis-jwt-secret-' + Date.now()
+const JWT_EXPIRES_IN = '24h'
 
 const app = express()
 const PORT = 3001
 
 app.use(cors())
 app.use(express.json())
+
+const PUBLIC_ROUTES = ['/api/login', '/api/auth/check', '/api/init-database']
+
+function authenticate(req, res, next) {
+  if (PUBLIC_ROUTES.includes(req.path)) return next()
+  let token = null
+  const authHeader = req.headers.authorization
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    token = authHeader.split(' ')[1]
+  } else if (req.query.token) {
+    token = req.query.token
+  }
+  if (!token) {
+    return res.status(401).json({ success: false, message: '未登录，请先登录' })
+  }
+  try {
+    req.user = jwt.verify(token, JWT_SECRET)
+    next()
+  } catch {
+    return res.status(401).json({ success: false, message: '登录已过期，请重新登录' })
+  }
+}
+
+function requireAdmin(req, res, next) {
+  if (req.user.role !== 'admin') {
+    return res.status(403).json({ success: false, message: '仅管理员可执行此操作' })
+  }
+  next()
+}
 
 let dbConfig = {
   host: '172.18.0.5',
@@ -81,6 +113,11 @@ app.post('/api/login', async (req, res) => {
       )
       const { password: _, ...data } = rows[0]
       data.defaultPassword = password === '123456'
+      data.token = jwt.sign(
+        { username: rows[0].username, role: rows[0].role, real_name: rows[0].real_name },
+        JWT_SECRET,
+        { expiresIn: JWT_EXPIRES_IN }
+      )
       res.json({ success: true, data })
     } else {
       const reason = rows.length === 0 ? '用户不存在' : '密码错误'
@@ -95,8 +132,54 @@ app.post('/api/login', async (req, res) => {
   }
 })
 
+function verifyToken(req) {
+  const authHeader = req.headers.authorization
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    try { return jwt.verify(authHeader.split(' ')[1], JWT_SECRET) } catch { return null }
+  }
+  if (req.query.token) {
+    try { return jwt.verify(req.query.token, JWT_SECRET) } catch { return null }
+  }
+  return null
+}
+
+app.get('/api/reports/download/:id', async (req, res) => {
+  const user = verifyToken(req)
+  if (!user) return res.status(401).send('未登录')
+  try {
+    const [rows] = await pool.execute('SELECT filename, original_name FROM reports WHERE id = ?', [req.params.id])
+    if (!rows.length) return res.status(404).send('报告不存在')
+    const filePath = path.join(uploadDir, rows[0].filename)
+    if (!fs.existsSync(filePath)) return res.status(404).send('文件不存在')
+    const originalName = rows[0].original_name || rows[0].filename
+    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(originalName)}`)
+    res.setHeader('Content-Type', 'application/pdf')
+    res.sendFile(filePath)
+  } catch { res.status(500).send('服务器错误') }
+})
+
+app.get('/api/quality-standard/files/serve/:fileId', async (req, res) => {
+  const user = verifyToken(req)
+  if (!user) return res.status(401).send('未登录')
+  try {
+    const [rows] = await pool.execute('SELECT filename, original_name FROM quality_standard_files WHERE id = ?', [req.params.fileId])
+    if (!rows.length) return res.status(404).send('文件不存在')
+    const filePath = path.join(tsDir, rows[0].filename)
+    if (!fs.existsSync(filePath)) return res.status(404).send('文件不存在')
+    const originalName = rows[0].original_name || rows[0].filename
+    const ext = path.extname(originalName).toLowerCase()
+    const mimeMap = { '.pdf': 'application/pdf', '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png' }
+    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(originalName)}`)
+    res.setHeader('Content-Type', mimeMap[ext] || 'application/octet-stream')
+    res.sendFile(filePath)
+  } catch { res.status(500).send('服务器错误') }
+})
+
+// 以下所有路由需要登录认证
+app.use(authenticate)
+
 // 获取登录记录
-app.get('/api/login-logs', async (req, res) => {
+app.get('/api/login-logs', requireAdmin, async (req, res) => {
   try {
     const pageLimit = Math.min(parseInt(req.query.limit) || 100, 500)
     const pageOffset = parseInt(req.query.offset) || 0
@@ -246,7 +329,7 @@ app.get('/api/test-data', async (req, res) => {
 })
 
 // 数据管理 - 获取检验数据（支持品种和年份筛选）
-app.get('/api/test-data/manage', async (req, res) => {
+app.get('/api/test-data/manage', requireAdmin, async (req, res) => {
   try {
     const { drugId, testItemId, year } = req.query
     let sql = `
@@ -315,7 +398,7 @@ app.put('/api/test-data/:id', async (req, res) => {
   }
 })
 
-app.delete('/api/test-data/:id', async (req, res) => {
+app.delete('/api/test-data/:id', requireAdmin, async (req, res) => {
   try {
     await pool.execute('DELETE FROM test_data WHERE id = ?', [req.params.id])
     res.json({ success: true })
@@ -617,7 +700,7 @@ app.get('/api/personnel/:id', async (req, res) => {
 })
 
 // 新增人员
-app.post('/api/personnel', async (req, res) => {
+app.post('/api/personnel', requireAdmin, async (req, res) => {
   try {
     let { name, username, department, position, phone, email, role, status, entryDate } = req.body
     if (entryDate === '') entryDate = null
@@ -646,7 +729,7 @@ app.post('/api/personnel', async (req, res) => {
 })
 
 // 更新人员（同步更新users和personnel）
-app.put('/api/personnel/:id', async (req, res) => {
+app.put('/api/personnel/:id', requireAdmin, async (req, res) => {
   try {
     let { name, username, department, position, phone, email, role, status, entryDate } = req.body
     if (entryDate === '') entryDate = null
@@ -683,7 +766,7 @@ app.put('/api/personnel/:id', async (req, res) => {
 })
 
 // 删除人员（同步删除users和personnel）
-app.delete('/api/personnel/:id', async (req, res) => {
+app.delete('/api/personnel/:id', requireAdmin, async (req, res) => {
   try {
     const conn = await pool.getConnection()
     try {
@@ -719,7 +802,8 @@ app.get('/api/personnel-departments', async (req, res) => {
 // 修改密码
 app.put('/api/user/password', async (req, res) => {
   try {
-    const { username, oldPassword, newPassword } = req.body
+    const { oldPassword, newPassword } = req.body
+    const username = req.user.username
     const [rows] = await pool.execute('SELECT id, password FROM users WHERE username = ?', [username])
     if (!rows.length || !(await bcrypt.compare(oldPassword, rows[0].password)))
       return res.json({ success: false, message: '原密码错误' })
@@ -734,7 +818,7 @@ app.put('/api/user/password', async (req, res) => {
 // 获取当前用户信息
 app.get('/api/user/me', async (req, res) => {
   try {
-    const { username } = req.query
+    const username = req.user.username
     const [rows] = await pool.execute('SELECT id, username, real_name, role FROM users WHERE username = ?', [username])
     if (rows.length) res.json({ success: true, data: rows[0] })
     else res.json({ success: false })
@@ -744,7 +828,7 @@ app.get('/api/user/me', async (req, res) => {
 })
 
 // 重置密码（管理员操作）
-app.put('/api/user/reset-password/:id', async (req, res) => {
+app.put('/api/user/reset-password/:id', requireAdmin, async (req, res) => {
   try {
     const hashed = await bcrypt.hash('123456', SALT_ROUNDS)
     await pool.execute('UPDATE users SET password = ? WHERE id = ?', [hashed, req.params.id])
@@ -757,7 +841,7 @@ app.put('/api/user/reset-password/:id', async (req, res) => {
 // 获取用户偏好设置
 app.get('/api/user/preferences', async (req, res) => {
   try {
-    const { username } = req.query
+    const username = req.user.username
     const [rows] = await pool.execute('SELECT preferences FROM personnel WHERE username = ?', [username])
     if (rows.length) {
       const prefs = rows[0].preferences ? JSON.parse(rows[0].preferences) : {}
@@ -773,7 +857,8 @@ app.get('/api/user/preferences', async (req, res) => {
 // 保存用户偏好设置
 app.put('/api/user/preferences', async (req, res) => {
   try {
-    const { username, preferences } = req.body
+    const { preferences } = req.body
+    const username = req.user.username
     await pool.execute('UPDATE personnel SET preferences = ? WHERE username = ?', [JSON.stringify(preferences), username])
     res.json({ success: true })
   } catch (error) {
@@ -804,7 +889,7 @@ app.get('/api/drugs', async (req, res) => {
   }
 })
 
-app.post('/api/drugs', async (req, res) => {
+app.post('/api/drugs', requireAdmin, async (req, res) => {
   try {
     const { name, category, type, approvalNumber, spec, manufacturer } = req.body
     const [result] = await pool.execute(
@@ -900,7 +985,7 @@ app.get('/api/test-items', async (req, res) => {
   }
 })
 
-app.post('/api/test-items', async (req, res) => {
+app.post('/api/test-items', requireAdmin, async (req, res) => {
   try {
     const { name, drugId, unit, lowerLimit, upperLimit } = req.body
     const [r] = await pool.execute('INSERT INTO test_items (name, drug_id, unit, lower_limit, upper_limit) VALUES (?,?,?,?,?)',
@@ -911,7 +996,7 @@ app.post('/api/test-items', async (req, res) => {
   }
 })
 
-app.put('/api/test-items/:id', async (req, res) => {
+app.put('/api/test-items/:id', requireAdmin, async (req, res) => {
   try {
     const { name, drugId, unit, lowerLimit, upperLimit } = req.body
     // 如果编辑的是全局项目(drug_id IS NULL)且指定了品种，则创建一份品种专属副本而非原地修改
@@ -934,7 +1019,7 @@ app.put('/api/test-items/:id', async (req, res) => {
   }
 })
 
-app.delete('/api/test-items/:id', async (req, res) => {
+app.delete('/api/test-items/:id', requireAdmin, async (req, res) => {
   try {
     await pool.execute('DELETE FROM test_data WHERE test_item_id = ?', [req.params.id])
     await pool.execute('DELETE FROM test_items WHERE id = ?', [req.params.id])
@@ -955,7 +1040,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const uploadDir = path.join(__dirname, '../uploads/reports')
 if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true })
 
-app.use('/uploads', express.static(path.join(__dirname, '../uploads')))
+app.use('/uploads/avatars', express.static(path.join(__dirname, '../uploads/avatars')))
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, uploadDir),
@@ -989,7 +1074,7 @@ const avatarUpload = multer({
 app.post('/api/user/avatar', avatarUpload.single('avatar'), async (req, res) => {
   try {
     if (!req.file) return res.json({ success: false, message: '请选择图片文件' })
-    const { username } = req.body
+    const username = req.user.username
     const avatarUrl = `/uploads/avatars/${req.file.filename}`
     // 删除旧头像文件
     const [old] = await pool.execute('SELECT avatar FROM personnel WHERE username = ?', [username])
@@ -1006,7 +1091,7 @@ app.post('/api/user/avatar', avatarUpload.single('avatar'), async (req, res) => 
 
 app.get('/api/user/avatar', async (req, res) => {
   try {
-    const { username } = req.query
+    const username = req.user.username
     const [rows] = await pool.execute('SELECT avatar FROM personnel WHERE username = ?', [username])
     if (rows.length && rows[0].avatar) {
       res.json({ success: true, data: { avatar: rows[0].avatar } })
@@ -1087,7 +1172,7 @@ app.get('/api/reports', async (req, res) => {
   }
 })
 
-app.delete('/api/reports/:id', async (req, res) => {
+app.delete('/api/reports/:id', requireAdmin, async (req, res) => {
   try {
     const [rows] = await pool.execute('SELECT filename FROM reports WHERE id = ?', [req.params.id])
     if (rows.length) {
@@ -1101,7 +1186,7 @@ app.delete('/api/reports/:id', async (req, res) => {
   }
 })
 
-app.put('/api/drugs/:id', async (req, res) => {
+app.put('/api/drugs/:id', requireAdmin, async (req, res) => {
   try {
     const { name, category, type, approvalNumber, spec, manufacturer } = req.body
     await pool.execute(
@@ -1114,7 +1199,7 @@ app.put('/api/drugs/:id', async (req, res) => {
   }
 })
 
-app.delete('/api/drugs/:id', async (req, res) => {
+app.delete('/api/drugs/:id', requireAdmin, async (req, res) => {
   try {
     const conn = await pool.getConnection()
     try {
@@ -1139,7 +1224,7 @@ app.get('/api/drug-categories', async (req, res) => {
 
 // Categories CRUD
 
-app.post('/api/drug-categories', async (req, res) => {
+app.post('/api/drug-categories', requireAdmin, async (req, res) => {
   try {
     const { name } = req.body
     if (!name || !name.trim()) return res.json({ success: false, message: '分类名称不能为空' })
@@ -1150,7 +1235,7 @@ app.post('/api/drug-categories', async (req, res) => {
   }
 })
 
-app.put('/api/drug-categories/:id', async (req, res) => {
+app.put('/api/drug-categories/:id', requireAdmin, async (req, res) => {
   try {
     const { name } = req.body
     if (!name || !name.trim()) return res.json({ success: false, message: '分类名称不能为空' })
@@ -1167,7 +1252,7 @@ app.put('/api/drug-categories/:id', async (req, res) => {
   }
 })
 
-app.delete('/api/drug-categories/:id', async (req, res) => {
+app.delete('/api/drug-categories/:id', requireAdmin, async (req, res) => {
   try {
     const [oldCat] = await pool.execute('SELECT name FROM categories WHERE id = ?', [req.params.id])
     await pool.execute('DELETE FROM categories WHERE id = ?', [req.params.id])
@@ -1194,7 +1279,7 @@ app.get('/api/drug-names', async (req, res) => {
 
 const dataUpload = multer({ dest: path.join(__dirname, '../uploads/data') })
 
-app.get('/api/drugs/export', async (req, res) => {
+app.get('/api/drugs/export', requireAdmin, async (req, res) => {
   try {
     const [rows] = await pool.execute('SELECT * FROM drugs ORDER BY id ASC')
     const header = ['品种名称', '分类', '类型', '批准文号', '规格', '生产企业']
@@ -1213,7 +1298,7 @@ app.get('/api/drugs/export', async (req, res) => {
   }
 })
 
-app.post('/api/drugs/import', dataUpload.single('file'), async (req, res) => {
+app.post('/api/drugs/import', requireAdmin, dataUpload.single('file'), async (req, res) => {
   try {
     const wb = XLSX.readFile(req.file.path)
     const ws = wb.Sheets[wb.SheetNames[0]]
@@ -1291,7 +1376,7 @@ function parseRange(str) {
   return {}
 }
 
-app.post('/api/data/import', dataUpload.single('file'), async (req, res) => {
+app.post('/api/data/import', requireAdmin, dataUpload.single('file'), async (req, res) => {
   try {
     const wb = XLSX.readFile(req.file.path)
     const ws = wb.Sheets[wb.SheetNames[0]]
@@ -1441,7 +1526,7 @@ app.get('/api/quality-standard/:drugId', async (req, res) => {
   }
 })
 
-app.put('/api/quality-standard/:drugId', async (req, res) => {
+app.put('/api/quality-standard/:drugId', requireAdmin, async (req, res) => {
   try {
     const drugId = req.params.drugId
     const { content } = req.body
@@ -1455,7 +1540,7 @@ app.put('/api/quality-standard/:drugId', async (req, res) => {
   }
 })
 
-app.post('/api/quality-standard/:drugId/upload', (req, res, next) => {
+app.post('/api/quality-standard/:drugId/upload', requireAdmin, (req, res, next) => {
   tsUpload.single('file')(req, res, (err) => {
     if (err) return res.status(400).json({ success: false, message: err.message || '文件上传失败' })
     next()
@@ -1490,7 +1575,7 @@ app.get('/api/quality-standard/:drugId/preview/:fileId', async (req, res) => {
   }
 })
 
-app.delete('/api/quality-standard/files/:fileId', async (req, res) => {
+app.delete('/api/quality-standard/files/:fileId', requireAdmin, async (req, res) => {
   try {
     const [rows] = await pool.execute('SELECT filename FROM quality_standard_files WHERE id = ?', [req.params.fileId])
     if (rows.length) {
@@ -1521,11 +1606,11 @@ function saveConfig(data) {
   fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), 'utf-8')
 }
 
-app.get('/api/settings', (req, res) => {
+app.get('/api/settings', requireAdmin, (req, res) => {
   res.json({ success: true, data: loadConfig() })
 })
 
-app.put('/api/settings', (req, res) => {
+app.put('/api/settings', requireAdmin, (req, res) => {
   try {
     saveConfig(req.body)
     res.json({ success: true })
@@ -1545,6 +1630,21 @@ app.get('/api/db-version', async (req, res) => {
 
 app.post('/api/init-database', async (req, res) => {
   try {
+    const [[{ userCount }]] = await pool.execute('SELECT COUNT(*) as userCount FROM users')
+    if (userCount > 0) {
+      const authHeader = req.headers.authorization
+      if (!authHeader || !authHeader.startsWith('Bearer ')) {
+        return res.status(401).json({ success: false, message: '请先登录' })
+      }
+      try {
+        const decoded = jwt.verify(authHeader.split(' ')[1], JWT_SECRET)
+        if (decoded.role !== 'admin') {
+          return res.status(403).json({ success: false, message: '仅管理员可执行此操作' })
+        }
+      } catch {
+        return res.status(401).json({ success: false, message: '登录已过期，请重新登录' })
+      }
+    }
     const sqls = [
       `CREATE TABLE IF NOT EXISTS users (
         id int NOT NULL AUTO_INCREMENT,
@@ -1736,7 +1836,7 @@ app.post('/api/init-database', async (req, res) => {
   }
 })
 
-app.post('/api/test-data/validate', async (req, res) => {
+app.post('/api/test-data/validate', requireAdmin, async (req, res) => {
   try {
     const { drugId, testItemId, year } = req.body || {}
     let sql = `
@@ -1820,7 +1920,7 @@ app.post('/api/test-data/validate', async (req, res) => {
 })
 
 // 按品种导出 Excel
-app.get('/api/test-data/export', async (req, res) => {
+app.get('/api/test-data/export', requireAdmin, async (req, res) => {
   try {
     const { drugId } = req.query
     if (!drugId) return res.status(400).json({ success: false, message: '请选择品种' })
@@ -1936,7 +2036,7 @@ app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`)
 })
 
-app.get('/api/data/imports', async (req, res) => {
+app.get('/api/data/imports', requireAdmin, async (req, res) => {
   try {
     const [rows] = await pool.execute('SELECT * FROM data_imports ORDER BY created_at DESC')
     res.json({ success: true, data: rows })
@@ -1945,7 +2045,7 @@ app.get('/api/data/imports', async (req, res) => {
   }
 })
 
-app.delete('/api/data/imports', async (req, res) => {
+app.delete('/api/data/imports', requireAdmin, async (req, res) => {
   try {
     const [result] = await pool.execute('DELETE FROM data_imports')
     res.json({ success: true, message: `已清除 ${result.affectedRows} 条导入记录` })

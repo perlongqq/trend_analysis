@@ -34,6 +34,7 @@ const userInitial = computed(() => userDisplayName.value.charAt(0))
 function handleLogout() {
   if (confirm('确定要退出登录吗？')) {
     localStorage.removeItem('current_user')
+    localStorage.removeItem('auth_token')
     router.push('/login')
   }
 }

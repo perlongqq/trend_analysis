@@ -78,15 +78,16 @@ async function handleLogin() {
     const res = await login(username.value.trim(), password.value)
     if (res.success) {
       localStorage.setItem('current_user', JSON.stringify(res.data))
+      localStorage.setItem('auth_token', res.data.token)
       if (remember.value) {
         localStorage.setItem('remembered_user', username.value.trim())
       }
       if (res.data.defaultPassword) {
         alert('您使用的是默认密码（123456），请修改密码以确保账户安全。')
-        await loadUserPrefs(username.value.trim())
+        await loadUserPrefs()
         router.push('/personnel')
       } else {
-        await loadUserPrefs(username.value.trim())
+        await loadUserPrefs()
         router.push('/dashboard')
       }
     } else {
@@ -99,9 +100,9 @@ async function handleLogin() {
   }
 }
 
-async function loadUserPrefs(username) {
+async function loadUserPrefs() {
   try {
-    const res = await fetchUserPreferences(username)
+    const res = await fetchUserPreferences()
     if (res.success && res.data && res.data.theme) {
       localStorage.setItem('trend-prefs', JSON.stringify(res.data))
       applyTheme(res.data.theme)

@@ -118,6 +118,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
+import { authFetch } from '../utils/api.js'
 
 const router = useRouter()
 
@@ -186,9 +187,9 @@ function goPage(p) { if (p >= 1 && p <= totalPages.value) currentPage.value = p 
 onMounted(async () => {
   try {
     const [s, d, c] = await Promise.all([
-      fetch('/api/stats').then(r => r.json()),
-      fetch('/api/test-data').then(r => r.json()),
-      fetch('/api/drug-categories').then(r => r.json())
+      authFetch('/api/stats'),
+      authFetch('/api/test-data'),
+      authFetch('/api/drug-categories')
     ])
     if (s.success) {
       stats.value = [
@@ -204,7 +205,7 @@ onMounted(async () => {
       itemNames.value = names.sort()
     }
     if (c.success) categories.value = c.data
-    const drugRes = await fetch('/api/drugs').then(r => r.json())
+    const drugRes = await authFetch('/api/drugs')
     if (drugRes.success) drugs.value = drugRes.data
   } catch {}
 })

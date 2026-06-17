@@ -35,6 +35,7 @@
 
 <script setup>
 import { ref } from 'vue'
+import { authFetch } from '../utils/api.js'
 
 const loading = ref(false)
 const result = ref(null)
@@ -43,7 +44,7 @@ async function init() {
   loading.value = true
   result.value = null
   try {
-    const r = await (await fetch('/api/init-database', { method: 'POST' })).json()
+    const r = await authFetch('/api/init-database', { method: 'POST' })
     result.value = r
   } catch {
     result.value = { success: false, message: '网络错误，请确保后端服务已启动' }

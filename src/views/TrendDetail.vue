@@ -127,7 +127,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
-import { fetchAnalysis } from '../utils/api.js'
+import { fetchAnalysis, authFetch } from '../utils/api.js'
 
 const router = useRouter()
 const route = useRoute()
@@ -289,7 +289,7 @@ onMounted(async () => {
     }
     try {
       const url = drugId ? `/api/test-items?drugId=${drugId}` : `/api/test-items?drugName=${encodeURIComponent(drugName)}`
-      const itemsRes = await fetch(url).then(r => r.json())
+      const itemsRes = await authFetch(url)
       if (itemsRes.success && itemsRes.data.length) {
         projectTabs.value = [...new Set(itemsRes.data.map(i => i.name))]
       }

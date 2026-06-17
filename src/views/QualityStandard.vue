@@ -27,7 +27,7 @@
                   <span class="file-name" @click="openPreview(f)">{{ f.original_name }}</span>
                   <span class="file-size">{{ (f.file_size / 1024).toFixed(1) }} KB</span>
                   <span class="file-date">{{ f.created_at }}</span>
-                  <a class="file-action" :href="'/uploads/ts/' + f.filename" target="_blank" title="下载"><i class="fas fa-download"></i></a>
+                  <a class="file-action" :href="authUrl('/api/quality-standard/files/serve/' + f.id)" target="_blank" title="下载"><i class="fas fa-download"></i></a>
                   <button v-if="canManageData" class="file-action danger" @click="deleteFile(f.id)" title="删除"><i class="fas fa-trash"></i></button>
                 </div>
               </div>
@@ -45,7 +45,7 @@
                   <span><i class="fas fa-file-pdf"></i> {{ previewFile.original_name }}</span>
                   <button class="close-preview" @click="previewFile = null"><i class="fas fa-times"></i></button>
                 </div>
-                <iframe :src="'/uploads/ts/' + previewFile.filename"></iframe>
+                <iframe :src="authUrl('/api/quality-standard/files/serve/' + previewFile.id)"></iframe>
               </div>
               <div class="preview-area" v-else-if="previewFile && isImage(previewFile.original_name)">
                 <div class="preview-header">
@@ -60,14 +60,14 @@
                     <button @click="previewFile = null"><i class="fas fa-times"></i></button>
                   </div>
                 </div>
-                <div class="image-preview"><img ref="imgRef" :src="'/uploads/ts/' + previewFile.filename" :style="{ transform: 'scale(' + zoom + ')' }" @load="fitWidth"></div>
+                <div class="image-preview"><img ref="imgRef" :src="authUrl('/api/quality-standard/files/serve/' + previewFile.id)" :style="{ transform: 'scale(' + zoom + ')' }"></div>
               </div>
               <div class="preview-area" v-else-if="previewFile && isDocx(previewFile.original_name)">
                 <div class="preview-header">
                   <span><i class="fas fa-file-word"></i> {{ previewFile.original_name }}</span>
                   <button class="close-preview" @click="previewFile = null"><i class="fas fa-times"></i></button>
                 </div>
-                <iframe :src="'/api/quality-standard/' + drugId + '/preview/' + previewFile.id"></iframe>
+                <iframe :src="authUrl('/api/quality-standard/' + drugId + '/preview/' + previewFile.id)"></iframe>
               </div>
               <div class="preview-area" v-else-if="previewFile">
                 <div class="preview-header">
@@ -77,7 +77,7 @@
                 <div class="word-preview">
                   <i class="fas fa-file-word"></i>
                   <p>.doc 格式暂不支持在线预览，请下载查看</p>
-                  <a class="btn-save" :href="'/uploads/ts/' + previewFile.filename" target="_blank" style="display:inline-flex;align-items:center;gap:8px;text-decoration:none"><i class="fas fa-download"></i> 下载查看</a>
+                  <a class="btn-save" :href="authUrl('/api/quality-standard/files/serve/' + previewFile.id)" target="_blank" style="display:inline-flex;align-items:center;gap:8px;text-decoration:none"><i class="fas fa-download"></i> 下载查看</a>
                 </div>
               </div>
           </div>
@@ -102,6 +102,11 @@ const files = ref([])
 const uploading = ref(false)
 const fileInput = ref(null)
 const previewFile = ref(null)
+
+function authUrl(path) {
+  const token = localStorage.getItem('auth_token')
+  return path + (path.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(token || '')
+}
 
 const canManageData = computed(() => {
   try {
@@ -153,10 +158,7 @@ function isImage(name) {
 
 function openPreview(f) {
   previewFile.value = previewFile.value?.id === f.id ? null : f
-  if (isImage(f.original_name)) {
-    zoom.value = 1
-    setTimeout(() => fitWidth(), 100)
-  }
+  zoom.value = 1
 }
 
 async function loadDrug() {

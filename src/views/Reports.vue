@@ -303,7 +303,8 @@ async function handleUpload() {
 }
 
 function viewReport(r) {
-  window.open(`/uploads/reports/${r.filename}`, '_blank')
+  const token = localStorage.getItem('auth_token')
+  window.open(`/api/reports/download/${r.id}?token=${encodeURIComponent(token || '')}`, '_blank')
 }
 
 async function handleDelete(r) {

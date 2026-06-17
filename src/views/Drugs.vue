@@ -178,7 +178,7 @@
 import { ref, computed, onMounted } from 'vue'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
-import { fetchDrugs, createDrug, updateDrug, deleteDrug, fetchDrugCategories, createCategory, updateCategory, deleteCategory } from '../utils/api.js'
+import { fetchDrugs, createDrug, updateDrug, deleteDrug, fetchDrugCategories, createCategory, updateCategory, deleteCategory, authDownload, authFetch } from '../utils/api.js'
 
 const list = ref([])
 const categories = ref([])
@@ -305,16 +305,11 @@ async function handleDelete(d) {
 
 async function handleExport() {
   try {
-    const res = await fetch('/api/drugs/export')
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}))
-      return alert('导出失败: ' + (err.message || res.statusText))
-    }
-    const blob = await res.blob()
+    const { blob, fileName } = await authDownload('/api/drugs/export')
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = '品种数据.xlsx'
+    a.download = fileName
     document.body.appendChild(a)
     a.click()
     document.body.removeChild(a)
@@ -330,8 +325,7 @@ async function handleImport(e) {
   importMsg.value = '导入中...'
   importOk.value = true
   try {
-    const r = await fetch('/api/drugs/import', { method: 'POST', body: fd })
-    const d = await r.json()
+    const d = await authFetch('/api/drugs/import', { method: 'POST', body: fd })
     if (d.success) {
       importMsg.value = d.message
       importOk.value = true

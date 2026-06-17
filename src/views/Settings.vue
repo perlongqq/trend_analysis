@@ -90,6 +90,7 @@
 import { ref, onMounted } from 'vue'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
+import { authFetch } from '../utils/api.js'
 
 const lab = ref({
   name: '药品检验实验室',
@@ -121,18 +122,18 @@ onMounted(async () => {
     if (v.ok) version.value = (await v.text()).trim()
   } catch {}
   try {
-    const d = await (await fetch('/api/drugs')).json()
+    const d = await authFetch('/api/drugs')
     if (d.success) dbInfo.value.drugCount = d.data.length
-    const p = await (await fetch('/api/personnel')).json()
+    const p = await authFetch('/api/personnel')
     if (p.success) dbInfo.value.userCount = p.data.length
-    const s = await (await fetch('/api/stats')).json()
+    const s = await authFetch('/api/stats')
     if (s.success) dbInfo.value.recordCount = s.data.itemCount
-    const v = await (await fetch('/api/db-version')).json()
+    const v = await authFetch('/api/db-version')
     if (v.success) dbInfo.value.version = v.data
     dbInfo.value.serverTime = new Date().toLocaleString()
   } catch {}
   try {
-    const r = await (await fetch('/api/settings')).json()
+    const r = await authFetch('/api/settings')
     if (r.success && r.data) {
       if (r.data.ootRule) alertConfig.value.ootRule = r.data.ootRule
       if (r.data.oosNotify !== undefined) alertConfig.value.oosNotify = r.data.oosNotify
@@ -145,11 +146,11 @@ onMounted(async () => {
 async function saveLab() { alert('实验室信息已保存') }
 async function saveAlert() {
   try {
-    const r = await (await fetch('/api/settings', {
+    const r = await authFetch('/api/settings', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(alertConfig.value)
-    })).json()
+    })
     if (r.success) alert('预警参数已保存')
     else alert(r.message || '保存失败')
   } catch { alert('保存失败') }
