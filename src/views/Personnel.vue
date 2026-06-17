@@ -19,8 +19,11 @@
           </div>
           <div class="profile-body">
             <div class="profile-avatar">
-              <div class="avatar-circle">{{ profile.name ? profile.name.charAt(0) : '?' }}</div>
-              <h4>{{ profile.name || '加载中...' }}</h4>
+              <div class="avatar-circle" @click="triggerAvatar" :style="avatarUrl ? { backgroundImage: 'url(' + avatarUrl + ')', backgroundSize: 'cover', backgroundPosition: 'center' } : {}">
+                <span v-if="!avatarUrl">{{ avatarInitial }}</span>
+              </div>
+              <span class="avatar-edit" @click="triggerAvatar"><i class="fas fa-camera"></i> 编辑</span>
+              <input type="file" ref="avatarInput" accept="image/*" @change="handleAvatarUpload" hidden>
               <span class="profile-role" :class="profile.role === 'admin' ? 'admin' : ''">{{ roleLabel(profile.role) }}</span>
             </div>
             <div class="profile-fields">
@@ -74,7 +77,40 @@
           </div>
         </div>
 
-        <!-- 人员管理列表（仅管理员可见） -->
+        <div class="profile-section" style="margin-top:20px">
+          <div class="section-header">
+            <h3><i class="fas fa-chart-bar"></i> 显示设置</h3>
+          </div>
+        <div class="profile-body" style="flex-direction:column">
+          <div class="pref-row">
+            <div class="pref-group">
+              <label>图表配色方案</label>
+              <div class="theme-selector">
+                <div
+                  v-for="(t, key) in themeList"
+                  :key="key"
+                  class="theme-option"
+                  :class="{ active: displayPrefs.theme === key }"
+                  @click="selectTheme(key)"
+                >
+                  <span class="theme-swatch" :style="{ background: t.primary }"></span>
+                  <span class="theme-label">{{ t.name }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="pref-row">
+            <div class="pref-group" style="flex:1;align-items:flex-end">
+              <button class="btn-save" @click="saveDisplayPrefs" :disabled="prefSaving">
+                <i v-if="prefSaving" class="fas fa-spinner fa-spin"></i>
+                {{ prefSaving ? '保存中...' : '保存显示设置' }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 人员管理列表（仅管理员可见） -->
         <template v-if="canManagePersonnel">
           <div class="section-divider"></div>
 
@@ -263,7 +299,8 @@ import { ref, computed, onMounted } from 'vue'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
 import { isAdmin as checkAdmin, roleOptions, roleLabel } from '../role.js'
-import { fetchPersonnel, createPersonnel, updatePersonnel, deletePersonnel, fetchDepartments, changePassword, fetchCurrentUser, resetPassword, fetchLoginLogs } from '../utils/api.js'
+import { fetchPersonnel, createPersonnel, updatePersonnel, deletePersonnel, fetchDepartments, changePassword, fetchCurrentUser, resetPassword, fetchLoginLogs, fetchUserPreferences, saveUserPreferences, uploadAvatar, fetchAvatar } from '../utils/api.js'
+import { getThemes, getTheme, applyTheme } from '../theme.js'
 
 const data = ref([])
 const departments = ref([])
@@ -293,6 +330,12 @@ const profile = ref({ name: '', username: '', role: '' })
 const profileForm = ref({ name: '', department: '', position: '', phone: '', email: '' })
 const passwordForm = ref({ oldPassword: '', newPassword: '' })
 
+const themeList = ref(getThemes())
+const displayPrefs = ref({ theme: 'default' })
+const prefSaving = ref(false)
+const avatarInput = ref(null)
+const avatarUrl = ref('')
+
 const isAdmin = computed(() => checkAdmin(profile.value.role))
 
 const canManagePersonnel = computed(() => {
@@ -302,8 +345,15 @@ const canManagePersonnel = computed(() => {
   } catch { return false }
 })
 
+const avatarInitial = computed(() => {
+  const name = profileForm.value.name || profile.value.real_name || profile.value.username || ''
+  return name.charAt(0) || '?'
+})
+
 onMounted(async () => {
   await loadCurrentUser()
+  await loadDisplayPrefs()
+  await loadAvatar()
   if (isAdmin.value) {
     await loadDepartments()
     await loadData()
@@ -339,6 +389,25 @@ async function loadCurrentUser() {
           phone: p.phone || '',
           email: p.email || ''
         }
+      }
+    }
+  } catch {}
+}
+
+async function loadDisplayPrefs() {
+  try {
+    const cached = localStorage.getItem('trend-prefs')
+    if (cached) {
+      const p = JSON.parse(cached)
+      if (p.theme) displayPrefs.value.theme = p.theme
+    }
+    const user = JSON.parse(localStorage.getItem('current_user'))
+    if (user) {
+      const res = await fetchUserPreferences(user.username)
+      if (res.success && res.data && res.data.theme) {
+        displayPrefs.value.theme = res.data.theme
+        localStorage.setItem('trend-prefs', JSON.stringify(displayPrefs.value))
+        applyTheme(displayPrefs.value.theme)
       }
     }
   } catch {}
@@ -470,6 +539,63 @@ async function handleResetPwd(p) {
     else alert(res.message || '重置失败')
   } catch { alert('操作失败') }
 }
+
+function selectTheme(key) {
+  displayPrefs.value.theme = key
+  applyTheme(key)
+}
+
+function triggerAvatar() {
+  avatarInput.value.click()
+}
+
+async function handleAvatarUpload(e) {
+  const file = e.target.files[0]
+  if (!file) return
+  if (file.size > 2 * 1024 * 1024) { alert('图片大小不能超过 2MB'); return }
+  const user = JSON.parse(localStorage.getItem('current_user'))
+  if (!user) { alert('未登录'); return }
+  const formData = new FormData()
+  formData.append('avatar', file)
+  formData.append('username', user.username)
+  try {
+    const res = await uploadAvatar(formData)
+    if (res.success) {
+      avatarUrl.value = res.data.avatar + '?t=' + Date.now()
+      alert('头像已更新')
+    } else {
+      alert(res.message || '上传失败')
+    }
+  } catch { alert('上传失败') }
+}
+
+async function loadAvatar() {
+  try {
+    const user = JSON.parse(localStorage.getItem('current_user'))
+    if (user) {
+      const res = await fetchAvatar(user.username)
+      if (res.success && res.data.avatar) {
+        avatarUrl.value = res.data.avatar
+      }
+    }
+  } catch {}
+}
+
+async function saveDisplayPrefs() {
+  prefSaving.value = true
+  try {
+    const user = JSON.parse(localStorage.getItem('current_user'))
+    if (!user) { alert('未登录'); return }
+    const res = await saveUserPreferences(user.username, displayPrefs.value)
+    if (res.success) {
+      localStorage.setItem('trend-prefs', JSON.stringify(displayPrefs.value))
+      alert('显示设置已保存')
+    } else {
+      alert(res.message || '保存失败')
+    }
+  } catch { alert('保存失败') }
+  prefSaving.value = false
+}
 </script>
 
 <style scoped>
@@ -489,8 +615,13 @@ async function handleResetPwd(p) {
 .section-header h3 { font-size: 16px; color: #1a237e; display: flex; align-items: center; gap: 8px; }
 .profile-body { padding: 24px; display: flex; gap: 30px; }
 .profile-avatar { text-align: center; min-width: 120px; }
-.avatar-circle { width: 80px; height: 80px; border-radius: 50%; background: linear-gradient(135deg, #1a237e, #3949ab); color: white; display: flex; align-items: center; justify-content: center; font-size: 32px; font-weight: 700; margin: 0 auto 12px; }
+.avatar-circle { width: 80px; height: 80px; border-radius: 50%; background: linear-gradient(135deg, #1a237e, #3949ab); color: white; display: flex; align-items: center; justify-content: center; font-size: 32px; font-weight: 700; cursor: pointer; transition: opacity 0.2s; }
+.avatar-circle:hover { opacity: 0.85; }
+.avatar-circle span { line-height: 1; }
+.profile-avatar { text-align: center; min-width: 120px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .profile-avatar h4 { font-size: 16px; color: #37474f; }
+.avatar-edit { font-size: 12px; color: #1565c0; cursor: pointer; display: flex; align-items: center; gap: 4px; }
+.avatar-edit:hover { color: #0d47a1; text-decoration: underline; }
 .profile-role { padding: 2px 12px; border-radius: 12px; font-size: 11px; font-weight: 600; background: #e3f2fd; color: #1565c0; }
 .profile-role.admin { background: #fff3e0; color: #ef6c00; }
 .profile-fields { flex: 1; }
@@ -570,4 +701,16 @@ tr:hover { background: #fafafa; }
 .btn-save-md { padding: 9px 20px; border: none; border-radius: 8px; background: linear-gradient(135deg, #1a237e, #3949ab); color: white; font-size: 13px; font-weight: 600; cursor: pointer; }
 .btn-save-md:disabled { opacity: 0.7; cursor: not-allowed; }
 .log-table-wrap { max-height: 400px; overflow-y: auto; }
+
+.pref-row { display: flex; gap: 16px; margin-bottom: 16px; align-items: flex-end; }
+.pref-group { display: flex; flex-direction: column; gap: 5px; }
+.pref-group label { font-size: 12px; color: #78909c; font-weight: 600; }
+.pref-group select { padding: 9px 12px; border: 1px solid #e0e0e0; border-radius: 8px; font-size: 13px; outline: none; }
+.pref-group select:focus { border-color: #1a237e; box-shadow: 0 0 0 3px rgba(26,35,126,0.08); }
+.theme-selector { display: flex; flex-wrap: wrap; gap: 8px; }
+.theme-option { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 2px solid #e0e0e0; border-radius: 8px; cursor: pointer; transition: all 0.2s; }
+.theme-option:hover { border-color: #1a237e; }
+.theme-option.active { border-color: #1a237e; background: #e8eaf6; }
+.theme-swatch { display: inline-block; width: 20px; height: 20px; border-radius: 50%; border: 1px solid #e0e0e0; flex-shrink: 0; }
+.theme-label { font-size: 12px; color: #37474f; }
 </style>

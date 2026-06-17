@@ -67,8 +67,9 @@
                 <td>{{ d.spec }}</td>
                 <td>{{ d.manufacturer }}</td>
                 <td>
-                  <button class="action-link" @click="openEditDialog(d)"><i class="fas fa-edit"></i></button>
-                  <button class="action-link danger" @click="handleDelete(d)"><i class="fas fa-trash"></i></button>
+                  <button class="action-link" @click="openEditDialog(d)" title="编辑"><i class="fas fa-edit"></i></button>
+                  <button class="action-link" @click="$router.push('/quality-standard/' + d.id)" title="质量标准"><i class="fas fa-book"></i></button>
+                  <button class="action-link danger" @click="handleDelete(d)" title="删除"><i class="fas fa-trash"></i></button>
                 </td>
               </tr>
               <tr v-if="pagedData.length === 0">

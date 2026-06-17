@@ -235,10 +235,24 @@ if [ $# -eq 0 ]; then
     mn_pid="$(pgrep -f 'start\.sh monitor' | grep -v $$ | grep -v "$(pgrep -f 'start\.sh status' | head -1 2>/dev/null)" | head -1 2>/dev/null || echo '-')"
     fe_port="$(ss -tlnp 2>/dev/null | grep 5173 > /dev/null 2>&1 && echo '是' || echo '否')"
     bk_port="$(ss -tlnp 2>/dev/null | grep 3001 > /dev/null 2>&1 && echo '是' || echo '否')"
-    printf "  %-8s %-6s %-5s %-10s %s\n" "前端/后端" "状态" "端口号" "PID" "监听状态"
-    printf "  %-8s %-6s %-5s %-10s %s\n" "前端" "$(pgrep -f 'vite.*5173' > /dev/null 2>&1 && echo '运行中' || echo '已停止')" "5173" "$fe_pid" "$fe_port"
-    printf "  %-8s %-6s %-5s %-10s %s\n" "后端" "$(backend_pid > /dev/null 2>&1 && echo '运行中' || echo '已停止')" "3001" "$bk_pid" "$bk_port"
-  #  printf "  %-8s %-6s %-5s %-10s %s\n\n" "监控" "$(pgrep -f 'start\.sh monitor' | grep -v $$ | grep -v "$(pgrep -f 'start\.sh status' | head -1 2>/dev/null)" > /dev/null 2>&1 && echo '运行中' || echo '已停止')" "-" "$mn_pid" "-"
+    printf "  %-12s %-12s %-12s %-11s %s\n" "前端/后端" "状  态" "端口号" "PID" "监听状态"
+    printf "  %-12s %-12s %-12s %-11s %s\n" \
+        "前端" \
+        "$([ -n "$fe_pid" ] && echo '运行中' || echo '已停止')" \
+        "5173" \
+        "${fe_pid:-无}" \
+        "$([ -n "$fe_pid" ] && echo '监听中' || echo '未监听')"
+
+    printf "  %-12s %-12s %-12s %-11s %s\n" \
+        "后端" \
+        "$([ -n "$bk_pid" ] && echo '运行中' || echo '已停止')" \
+        "3001" \
+        "${bk_pid:-无}" \
+        "$([ -n "$bk_pid" ] && echo '监听中' || echo '未监听')"
+#    printf "  %-12s %-12s %-12s %-11s %s\n" "前端/后端 | " "状  态 | " "端口号 | " "PID | " "监听状态"
+#    printf "  %-12s %-12s %-12s %-11s %s\n" "   前端   | " "$(pgrep -f 'vite.*5173' > /dev/null 2>&1 && echo '运行中' || echo '已停止')" "| ""5173" "|" "$fe_pid" "$fe_port"
+#    printf "  %-12s %-12s %-12s %-11s %s\n" "   后端   | " "$(backend_pid > /dev/null 2>&1 && echo '运行中' || echo '已停止')" "|" "3001" "|" "$bk_pid" "|" "$bk_port"
+#    printf "  %-8s %-6s %-5s %-10s %s\n\n" "监控" "$(pgrep -f 'start\.sh monitor' | grep -v $$ | grep -v "$(pgrep -f 'start\.sh status' | head -1 2>/dev/null)" > /dev/null 2>&1 && echo '运行中' || echo '已停止')" "-" "$mn_pid" "-"
     echo "请选择操作："
     echo "  1) 启动全部服务"
     echo "  2) 停止全部服务"

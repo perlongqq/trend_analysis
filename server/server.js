@@ -2,6 +2,7 @@ import express from 'express'
 import mysql from 'mysql2/promise'
 import cors from 'cors'
 import bcrypt from 'bcrypt'
+import mammoth from 'mammoth'
 
 const SALT_ROUNDS = 10
 
@@ -753,6 +754,33 @@ app.put('/api/user/reset-password/:id', async (req, res) => {
   }
 })
 
+// 获取用户偏好设置
+app.get('/api/user/preferences', async (req, res) => {
+  try {
+    const { username } = req.query
+    const [rows] = await pool.execute('SELECT preferences FROM personnel WHERE username = ?', [username])
+    if (rows.length) {
+      const prefs = rows[0].preferences ? JSON.parse(rows[0].preferences) : {}
+      res.json({ success: true, data: prefs })
+    } else {
+      res.json({ success: true, data: {} })
+    }
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 保存用户偏好设置
+app.put('/api/user/preferences', async (req, res) => {
+  try {
+    const { username, preferences } = req.body
+    await pool.execute('UPDATE personnel SET preferences = ? WHERE username = ?', [JSON.stringify(preferences), username])
+    res.json({ success: true })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
 // === Drugs API (品种管理) ===
 
 app.get('/api/drugs', async (req, res) => {
@@ -937,6 +965,58 @@ const upload = multer({ storage, fileFilter: (req, file, cb) => {
   if (file.mimetype === 'application/pdf') cb(null, true)
   else cb(new Error('仅支持PDF文件'))
 }})
+
+// 头像上传
+const avatarDir = path.join(__dirname, '../uploads/avatars')
+if (!fs.existsSync(avatarDir)) fs.mkdirSync(avatarDir, { recursive: true })
+
+const avatarStorage = multer.diskStorage({
+  destination: (req, file, cb) => cb(null, avatarDir),
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname) || '.jpg'
+    cb(null, Date.now() + '-' + Math.round(Math.random() * 1E9) + ext)
+  }
+})
+const avatarUpload = multer({
+  storage: avatarStorage,
+  fileFilter: (req, file, cb) => {
+    if (file.mimetype.startsWith('image/')) cb(null, true)
+    else cb(new Error('仅支持图片文件'))
+  },
+  limits: { fileSize: 2 * 1024 * 1024 }
+})
+
+app.post('/api/user/avatar', avatarUpload.single('avatar'), async (req, res) => {
+  try {
+    if (!req.file) return res.json({ success: false, message: '请选择图片文件' })
+    const { username } = req.body
+    const avatarUrl = `/uploads/avatars/${req.file.filename}`
+    // 删除旧头像文件
+    const [old] = await pool.execute('SELECT avatar FROM personnel WHERE username = ?', [username])
+    if (old.length && old[0].avatar) {
+      const oldPath = path.join(__dirname, '..', old[0].avatar)
+      if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath)
+    }
+    await pool.execute('UPDATE personnel SET avatar = ? WHERE username = ?', [avatarUrl, username])
+    res.json({ success: true, data: { avatar: avatarUrl } })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.get('/api/user/avatar', async (req, res) => {
+  try {
+    const { username } = req.query
+    const [rows] = await pool.execute('SELECT avatar FROM personnel WHERE username = ?', [username])
+    if (rows.length && rows[0].avatar) {
+      res.json({ success: true, data: { avatar: rows[0].avatar } })
+    } else {
+      res.json({ success: false })
+    }
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
 
 app.post('/api/reports/upload', upload.single('file'), async (req, res) => {
   try {
@@ -1321,6 +1401,109 @@ app.post('/api/data/import', dataUpload.single('file'), async (req, res) => {
   }
 })
 
+// 质量标准
+const tsDir = path.join(__dirname, '../uploads/ts')
+if (!fs.existsSync(tsDir)) fs.mkdirSync(tsDir, { recursive: true })
+
+const tsStorage = multer.diskStorage({
+  destination: (req, file, cb) => cb(null, tsDir),
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase() || '.bin'
+    cb(null, Date.now() + ext)
+  }
+})
+const tsUpload = multer({
+  storage: tsStorage,
+  fileFilter: (req, file, cb) => {
+    const allowed = ['.pdf', '.doc', '.docx', '.jpg', '.jpeg', '.png']
+    const ext = path.extname(file.originalname).toLowerCase()
+    if (allowed.includes(ext)) cb(null, true)
+    else cb(new Error('仅支持 PDF、Word 或图片文件'))
+  }
+})
+
+app.get('/api/quality-standard/:drugId', async (req, res) => {
+  try {
+    const drugId = req.params.drugId
+    const [std] = await pool.execute('SELECT * FROM quality_standards WHERE drug_id = ?', [drugId])
+    const [files] = await pool.execute('SELECT id, filename, original_name, file_size, created_at FROM quality_standard_files WHERE drug_id = ? ORDER BY created_at DESC', [drugId])
+    // 修复乱码文件名（通过 latin1↔utf8 往返检测）
+    for (const f of files) {
+      const decoded = Buffer.from(f.original_name, 'latin1').toString('utf8')
+      const roundtrip = Buffer.from(decoded, 'utf8').toString('latin1')
+      if (roundtrip === f.original_name && decoded !== f.original_name) {
+        f.original_name = decoded
+      }
+    }
+    res.json({ success: true, data: { content: std.length ? std[0].content || '' : '', files } })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.put('/api/quality-standard/:drugId', async (req, res) => {
+  try {
+    const drugId = req.params.drugId
+    const { content } = req.body
+    await pool.execute(
+      'INSERT INTO quality_standards (drug_id, content) VALUES (?, ?) ON DUPLICATE KEY UPDATE content = ?',
+      [drugId, content, content]
+    )
+    res.json({ success: true })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.post('/api/quality-standard/:drugId/upload', (req, res, next) => {
+  tsUpload.single('file')(req, res, (err) => {
+    if (err) return res.status(400).json({ success: false, message: err.message || '文件上传失败' })
+    next()
+  })
+}, async (req, res) => {
+  try {
+    if (!req.file) return res.json({ success: false, message: '请选择文件' })
+    const drugId = req.params.drugId
+    const originalName = Buffer.from(req.file.originalname, 'latin1').toString('utf8')
+    await pool.execute(
+      'INSERT INTO quality_standard_files (drug_id, filename, original_name, file_size) VALUES (?, ?, ?, ?)',
+      [drugId, req.file.filename, originalName, req.file.size]
+    )
+    res.json({ success: true, data: { filename: req.file.filename, original_name: originalName } })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message }); return
+  }
+})
+
+// Word 文档预览（转 HTML）
+app.get('/api/quality-standard/:drugId/preview/:fileId', async (req, res) => {
+  try {
+    const [rows] = await pool.execute('SELECT filename, original_name FROM quality_standard_files WHERE id = ? AND drug_id = ?', [req.params.fileId, req.params.drugId])
+    if (!rows.length) return res.status(404).json({ success: false, message: '文件不存在' })
+    const filePath = path.join(tsDir, rows[0].filename)
+    if (!fs.existsSync(filePath)) return res.status(404).json({ success: false, message: '文件不存在' })
+    if (!rows[0].original_name.toLowerCase().endsWith('.docx')) return res.status(400).json({ success: false, message: '仅支持 .docx 格式预览' })
+    const result = await mammoth.convertToHtml({ path: filePath })
+    res.send(`<!DOCTYPE html><html><head><meta charset="utf-8"><style>body{font-family:system-ui,sans-serif;padding:20px;line-height:1.6;color:#37474f}table{border-collapse:collapse;width:100%}td,th{border:1px solid #e0e0e0;padding:8px 12px;text-align:left}img{max-width:100%}</style></head><body>${result.value}</body></html>`)
+  } catch (error) {
+    res.status(500).send(`<html><body><p style="color:#c62828">预览渲染失败: ${error.message}</p></body></html>`)
+  }
+})
+
+app.delete('/api/quality-standard/files/:fileId', async (req, res) => {
+  try {
+    const [rows] = await pool.execute('SELECT filename FROM quality_standard_files WHERE id = ?', [req.params.fileId])
+    if (rows.length) {
+      const filePath = path.join(tsDir, rows[0].filename)
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath)
+      await pool.execute('DELETE FROM quality_standard_files WHERE id = ?', [req.params.fileId])
+    }
+    res.json({ success: true })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
 const CONFIG_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'config.json')
 
 function loadConfig() {
@@ -1490,6 +1673,26 @@ app.post('/api/init-database', async (req, res) => {
         fail_reason varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
         PRIMARY KEY (id),
         KEY username (username)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS quality_standards (
+        id int NOT NULL AUTO_INCREMENT,
+        drug_id int NOT NULL,
+        content text COLLATE utf8mb4_unicode_ci,
+        updated_at timestamp NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (id),
+        UNIQUE KEY drug_id (drug_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS quality_standard_files (
+        id int NOT NULL AUTO_INCREMENT,
+        drug_id int NOT NULL,
+        filename varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+        original_name varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        file_size int DEFAULT '0',
+        created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (id),
+        KEY drug_id (drug_id)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
     ]
 
@@ -1499,6 +1702,10 @@ app.post('/api/init-database', async (req, res) => {
 
     // 为已有数据库添加 oot 列
     try { await pool.execute('ALTER TABLE test_data ADD COLUMN oot tinyint(1) DEFAULT 0') } catch (e) { /* 列可能已存在 */ }
+    // 为已有数据库添加 preferences 列
+    try { await pool.execute("ALTER TABLE personnel ADD COLUMN preferences TEXT COLLATE utf8mb4_unicode_ci DEFAULT NULL") } catch (e) { /* 列可能已存在 */ }
+    // 为已有数据库添加 avatar 列
+    try { await pool.execute("ALTER TABLE personnel ADD COLUMN avatar varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL") } catch (e) { /* 列可能已存在 */ }
 
     // 插入默认数据
     const [[{cnt}]] = await pool.execute('SELECT COUNT(*) as cnt FROM users')

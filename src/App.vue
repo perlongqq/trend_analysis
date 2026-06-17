@@ -4,10 +4,18 @@
 
 <script setup>
 import { onMounted } from 'vue'
-import { applyTheme, getSavedTheme } from './theme.js'
+import { applyTheme } from './theme.js'
 
 onMounted(() => {
-  applyTheme(getSavedTheme())
+  try {
+    const prefs = JSON.parse(localStorage.getItem('trend-prefs'))
+    if (prefs && prefs.theme) {
+      applyTheme(prefs.theme)
+      return
+    }
+  } catch {}
+  const saved = localStorage.getItem('trend-theme')
+  applyTheme(saved || 'default')
 })
 </script>
 

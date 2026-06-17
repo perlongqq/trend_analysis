@@ -51,6 +51,7 @@
           </div>
           <button class="filter-btn" @click="handleFilter"><i class="fas fa-search"></i> 查询</button>
           <button class="filter-btn" style="background:#78909c" @click="resetFilter"><i class="fas fa-undo"></i> 重置</button>
+          <button v-if="filters.drugId" class="filter-btn" style="background:#00695c" @click="$router.push('/quality-standard/' + filters.drugId)"><i class="fas fa-eye"></i> 标准查看</button>
         </div>
 
         <div class="table-card">

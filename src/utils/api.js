@@ -117,6 +117,17 @@ export function fetchDrugNames() {
   return request('/drug-names')
 }
 
+export function fetchUserPreferences(username) {
+  return request(`/user/preferences?username=${encodeURIComponent(username)}`)
+}
+
+export function saveUserPreferences(username, preferences) {
+  return request('/user/preferences', {
+    method: 'PUT',
+    body: JSON.stringify({ username, preferences }),
+  })
+}
+
 export function resetPassword(userId) {
   return request(`/user/reset-password/${userId}`, { method: 'PUT' })
 }
@@ -183,4 +194,28 @@ export function updateCategory(id, name) {
 
 export function deleteCategory(id) {
   return request(`/drug-categories/${id}`, { method: 'DELETE' })
+}
+
+export function uploadAvatar(formData) {
+  return fetch('/api/user/avatar', { method: 'POST', body: formData }).then(r => r.json())
+}
+
+export function fetchAvatar(username) {
+  return request(`/user/avatar?username=${encodeURIComponent(username)}`)
+}
+
+export function fetchQualityStandard(drugId) {
+  return request(`/quality-standard/${drugId}`)
+}
+
+export function saveQualityStandard(drugId, content) {
+  return request(`/quality-standard/${drugId}`, { method: 'PUT', body: JSON.stringify({ content }) })
+}
+
+export function uploadQualityStandardFile(drugId, formData) {
+  return fetch(`/api/quality-standard/${drugId}/upload`, { method: 'POST', body: formData }).then(r => r.json())
+}
+
+export function deleteQualityStandardFile(fileId) {
+  return request(`/quality-standard/files/${fileId}`, { method: 'DELETE' })
 }

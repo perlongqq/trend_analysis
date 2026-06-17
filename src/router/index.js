@@ -10,6 +10,7 @@ import Reports from '../views/Reports.vue'
 import DataManagement from '../views/DataManagement.vue'
 import Settings from '../views/Settings.vue'
 import DatabaseInit from '../views/DatabaseInit.vue'
+import QualityStandard from '../views/QualityStandard.vue'
 
 const routes = [
   { path: '/', redirect: '/dashboard' },
@@ -24,6 +25,7 @@ const routes = [
   { path: '/reports', name: 'Reports', component: Reports, meta: { requiresAuth: true } },
   { path: '/data', name: 'DataManagement', component: DataManagement, meta: { requiresAuth: true } },
   { path: '/settings', name: 'Settings', component: Settings, meta: { requiresAuth: true } },
+  { path: '/quality-standard/:id', name: 'QualityStandard', component: QualityStandard, meta: { requiresAuth: true } },
 ]
 
 const router = createRouter({

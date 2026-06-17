@@ -36,7 +36,8 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { login } from '../utils/api.js'
+import { login, fetchUserPreferences } from '../utils/api.js'
+import { applyTheme } from '../theme.js'
 
 const router = useRouter()
 const route = useRoute()
@@ -82,8 +83,10 @@ async function handleLogin() {
       }
       if (res.data.defaultPassword) {
         alert('您使用的是默认密码（123456），请修改密码以确保账户安全。')
+        await loadUserPrefs(username.value.trim())
         router.push('/personnel')
       } else {
+        await loadUserPrefs(username.value.trim())
         router.push('/dashboard')
       }
     } else {
@@ -93,6 +96,20 @@ async function handleLogin() {
   } catch {
     errorMsg.value = '网络错误，请稍后重试'
     loading.value = false
+  }
+}
+
+async function loadUserPrefs(username) {
+  try {
+    const res = await fetchUserPreferences(username)
+    if (res.success && res.data && res.data.theme) {
+      localStorage.setItem('trend-prefs', JSON.stringify(res.data))
+      applyTheme(res.data.theme)
+    } else {
+      applyTheme('default')
+    }
+  } catch {
+    applyTheme('default')
   }
 }
 
