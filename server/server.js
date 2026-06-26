@@ -269,7 +269,7 @@ app.get('/api/test-data', async (req, res) => {
              COALESCE(ti_drug.lower_limit, ti.lower_limit) as lower_limit,
              COALESCE(ti_drug.upper_limit, ti.upper_limit) as upper_limit,
              td.result, td.status, td.batch_number,
-             td.test_date, td.deviation, td.tester, td.instrument, td.oot
+             td.report_date as test_date, td.deviation, td.tester, td.instrument, td.oot
       FROM test_data td
       JOIN drugs d ON td.drug_id = d.id
       JOIN test_items ti ON td.test_item_id = ti.id
@@ -299,7 +299,7 @@ app.get('/api/test-data', async (req, res) => {
       }
     }
 
-    sql += ' ORDER BY td.test_date DESC'
+    sql += ' ORDER BY td.report_date DESC'
 
     const [rows] = await pool.execute(sql, params)
 
@@ -385,8 +385,8 @@ app.get('/api/test-data/manage', requireAdmin, async (req, res) => {
     const params = []
     if (drugId) { sql += ' AND td.drug_id = ?'; params.push(drugId) }
     if (testItemId) { sql += ' AND td.test_item_id = ?'; params.push(testItemId) }
-    if (year) { sql += ' AND YEAR(td.test_date) = ?'; params.push(year) }
-    sql += ' ORDER BY td.test_date DESC, td.id DESC'
+    if (year) { sql += ' AND YEAR(COALESCE(td.report_date, td.test_date)) = ?'; params.push(year) }
+    sql += ' ORDER BY COALESCE(td.report_date, td.test_date) DESC, td.id DESC'
 
     const [rows] = await pool.execute(sql, params)
     const fmtDate = (d) => {
@@ -401,7 +401,7 @@ app.get('/api/test-data/manage', requireAdmin, async (req, res) => {
         const n = parseFloat(v)
         return isNaN(n) ? v : String(parseFloat((n * 100).toFixed(10)))
       }
-      return { ...r, test_date: fmtDate(r.test_date), result: fmtPct(r.result) }
+      return { ...r, test_date: fmtDate(r.test_date), report_date: fmtDate(r.report_date), result: fmtPct(r.result) }
     }) })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
@@ -411,10 +411,10 @@ app.get('/api/test-data/manage', requireAdmin, async (req, res) => {
 // 新增检验数据
 app.post('/api/test-data', async (req, res) => {
   try {
-    const { drug_id, test_item_id, batch_number, report_number, test_date, result, tester } = req.body
+    const { drug_id, test_item_id, batch_number, report_number, sampling_date, report_date, packaging_spec, representative_quantity, manufacturer, result, tester } = req.body
     const [r] = await pool.execute(
-      'INSERT INTO test_data (drug_id, test_item_id, batch_number, report_number, test_date, result, tester, status) VALUES (?,?,?,?,?,?,?,?)',
-      [drug_id, test_item_id, batch_number, report_number || null, test_date, result, tester || 'admin', 'pass']
+      'INSERT INTO test_data (drug_id, test_item_id, batch_number, report_number, sampling_date, report_date, packaging_spec, representative_quantity, manufacturer, result, tester, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+      [drug_id, test_item_id, batch_number, report_number || null, sampling_date || null, report_date || null, packaging_spec || null, representative_quantity || null, manufacturer || null, result, tester || 'admin', 'pass']
     )
     res.json({ success: true, id: r.insertId })
   } catch (error) {
@@ -425,10 +425,10 @@ app.post('/api/test-data', async (req, res) => {
 // 更新检验数据
 app.put('/api/test-data/:id', async (req, res) => {
   try {
-    const { batch_number, report_number, test_date, result, tester, instrument, status, oot } = req.body
+    const { batch_number, report_number, sampling_date, report_date, packaging_spec, representative_quantity, manufacturer, result, tester, instrument, status, oot } = req.body
     await pool.execute(
-      'UPDATE test_data SET batch_number=?, report_number=?, test_date=?, result=?, tester=?, instrument=?, status=?, oot=? WHERE id=?',
-      [batch_number, report_number, test_date, result, tester, instrument ?? null, status, oot ?? 0, req.params.id]
+      'UPDATE test_data SET batch_number=?, report_number=?, sampling_date=?, report_date=?, packaging_spec=?, representative_quantity=?, manufacturer=?, result=?, tester=?, instrument=?, status=?, oot=? WHERE id=?',
+      [batch_number, report_number, sampling_date || null, report_date || null, packaging_spec || null, representative_quantity || null, manufacturer || null, result, tester, instrument ?? null, status, oot ?? 0, req.params.id]
     )
     res.json({ success: true })
   } catch (error) {
@@ -488,9 +488,9 @@ app.get('/api/analysis', async (req, res) => {
       WHERE td.drug_id = ? AND td.test_item_id = ?
     `
     const params = [drug.id, item.id]
-    if (dateFrom) { sql += ' AND td.test_date >= ?'; params.push(dateFrom) }
-    if (dateTo) { sql += ' AND td.test_date <= ?'; params.push(dateTo) }
-    sql += ' ORDER BY td.test_date ASC'
+    if (dateFrom) { sql += ' AND td.report_date >= ?'; params.push(dateFrom) }
+    if (dateTo) { sql += ' AND td.report_date <= ?'; params.push(dateTo) }
+    sql += ' ORDER BY td.report_date ASC'
     const [rows] = await pool.execute(sql, params)
 
     if (!rows.length) {
@@ -542,7 +542,7 @@ app.get('/api/analysis', async (req, res) => {
       return {
         id: h.id,
         batch: h.batch_number,
-        testDate: h.test_date ? (() => { const d = new Date(h.test_date); return isNaN(d.getTime()) ? String(h.test_date) : `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}` })() : '',
+        testDate: h.report_date ? (() => { const d = new Date(h.report_date); return isNaN(d.getTime()) ? String(h.report_date) : `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}` })() : '',
         result: isPct && scaledRaw !== null ? String(parseFloat((scaledRaw).toFixed(4))) : h.result,
         range,
         unit: item.unit || '',
@@ -636,7 +636,7 @@ app.get('/api/trend/:drugId/:testItemId', async (req, res) => {
       FROM test_data td
       JOIN test_items ti ON td.test_item_id = ti.id
       WHERE td.drug_id = ? AND td.test_item_id = ?
-      ORDER BY td.test_date DESC
+      ORDER BY td.report_date DESC
       LIMIT 20
     `, [drugId, testItemId])
 
@@ -658,7 +658,7 @@ app.get('/api/trend/:drugId/:testItemId', async (req, res) => {
           id: h.id,
           batch: h.batch_number,
           prodDate: h.production_date ? (typeof h.production_date === 'string' ? h.production_date.slice(0, 10) : `${h.production_date.getFullYear()}-${String(h.production_date.getMonth()+1).padStart(2,'0')}-${String(h.production_date.getDate()).padStart(2,'0')}`) : null,
-          testDate: (() => { const d = h.test_date; if (!d) return ''; if (typeof d === 'string') return d.slice(0, 10); try { const dt = new Date(d); if (isNaN(dt.getTime())) return String(d); return `${dt.getFullYear()}-${String(dt.getMonth()+1).padStart(2,'0')}-${String(dt.getDate()).padStart(2,'0')}` } catch { return String(d) } })(),
+          testDate: (() => { const d = h.report_date; if (!d) return ''; if (typeof d === 'string') return d.slice(0, 10); try { const dt = new Date(d); if (isNaN(dt.getTime())) return String(d); return `${dt.getFullYear()}-${String(dt.getMonth()+1).padStart(2,'0')}-${String(dt.getDate()).padStart(2,'0')}` } catch { return String(d) } })(),
           result: h.result,
           range: (() => {
             const lo = h.lower_limit, hi = h.upper_limit
@@ -1336,7 +1336,7 @@ const dataUpload = multer({ dest: path.join(__dirname, '../uploads/data') })
 app.get('/api/drugs/export', requireAdmin, async (req, res) => {
   try {
     const [rows] = await pool.execute('SELECT * FROM drugs ORDER BY id ASC')
-    const header = ['品种名称', '分类', '类型', '批准文号', '规格', '生产企业']
+    const header = ['品种名称', '分类', '类型', '批准文号', '规格', '上市许可持有人']
     const body = rows.map(d => [d.name, d.category || '', d.type || '', d.approval_number || '', d.spec || '', d.manufacturer || ''])
     const ws = XLSX.utils.aoa_to_sheet([header, ...body])
     const wb = XLSX.utils.book_new()
@@ -1437,12 +1437,12 @@ app.post('/api/data/import', requireAdmin, dataUpload.single('file'), async (req
     const rows = XLSX.utils.sheet_to_json(ws, { header: 1 })
     if (rows.length < 3) return res.json({ success: false, message: '文件数据不足，需要至少3行（表头行、标准范围行、数据行）' })
     const headers = rows[0]
-    const itemNames = headers.slice(3).filter(h => h)
+    const itemNames = headers.slice(7).filter(h => h)
     if (!itemNames.length) return res.json({ success: false, message: '未找到检验项目列' })
     const rangeRow = rows[1] || []
     const rangeMap = {}
     for (let j = 0; j < itemNames.length; j++) {
-      const val = rangeRow[j + 3]
+      const val = rangeRow[j + 7]
       if (val !== undefined && val !== null && val !== '') {
         const parsed = parseRange(String(val).trim())
         if (Object.keys(parsed).length) rangeMap[itemNames[j]] = parsed
@@ -1486,22 +1486,26 @@ app.post('/api/data/import', requireAdmin, dataUpload.single('file'), async (req
           itemMap[name] = r.insertId
         }
       }
+      const fmtDateFromCell = (cell) => {
+        if (!cell) return null
+        if (typeof cell === 'number') {
+          const d = new Date((cell - 25569) * 86400 * 1000)
+          return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`
+        }
+        return String(cell).trim().replace(/(\d{4})(\d{2})(\d{2})/, '$1-$2-$3')
+      }
       for (let i = 2; i < rows.length; i++) {
         const row = rows[i]
         if (!row || !row[0]) continue
         const batch = String(row[0]).trim()
-        let reportDate = row[2]
-        if (reportDate) {
-          if (typeof reportDate === 'number') {
-            const d = new Date((reportDate - 25569) * 86400 * 1000)
-            reportDate = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`
-          } else {
-            reportDate = String(reportDate).trim().replace(/(\d{4})(\d{2})(\d{2})/, '$1-$2-$3')
-          }
-         } else { reportDate = null }
         const reportNo = row[1] ? String(row[1]).trim() : null
+        const samplingDate = fmtDateFromCell(row[2])
+        const reportDate = fmtDateFromCell(row[3])
+        const packagingSpec = row[4] ? String(row[4]).trim() : null
+        const representativeQuantity = row[5] ? String(row[5]).trim() : null
+        const manufacturer = row[6] ? String(row[6]).trim() : null
         for (let j = 0; j < itemNames.length; j++) {
-          const result = row[j + 3]
+          const result = row[j + 7]
           if (result === undefined || result === null || result === '') continue
           try {
             const [dup] = await conn.execute(
@@ -1519,8 +1523,8 @@ app.post('/api/data/import', requireAdmin, dataUpload.single('file'), async (req
               if (pctMatch) resultStr = String(parseFloat(pctMatch[1]) / 100)
             }
             await conn.execute(
-              'INSERT INTO test_data (drug_id, test_item_id, batch_number, report_number, test_date, result, tester, status) VALUES (?, ?, ?, ?, ?, ?, ?, \'pass\')',
-              [drugId, itemMap[itemNames[j]], batch, reportNo, reportDate, resultStr, 'admin']
+              'INSERT INTO test_data (drug_id, test_item_id, batch_number, report_number, sampling_date, report_date, packaging_spec, representative_quantity, manufacturer, result, tester, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \'pass\')',
+              [drugId, itemMap[itemNames[j]], batch, reportNo, samplingDate, reportDate, packagingSpec, representativeQuantity, manufacturer, resultStr, 'admin']
             )
             importCount++
           } catch (rowErr) {
@@ -1814,12 +1818,14 @@ app.post('/api/init-database', async (req, res) => {
         test_item_id int DEFAULT NULL,
         batch_number varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
         report_number varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
-        production_date date DEFAULT NULL,
-        test_date date DEFAULT NULL,
+        report_date date DEFAULT NULL,
+        sampling_date date DEFAULT NULL,
+        report_date date DEFAULT NULL,
+        packaging_spec varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        representative_quantity varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        manufacturer varchar(200) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
         result text COLLATE utf8mb4_unicode_ci,
-        deviation varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
         tester varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
-        instrument varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
         status varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT 'pending',
         oot tinyint(1) DEFAULT 0,
         PRIMARY KEY (id),
@@ -1932,13 +1938,6 @@ app.post('/api/init-database', async (req, res) => {
       await pool.execute(sql)
     }
 
-    // 为已有数据库添加 oot 列
-    try { await pool.execute('ALTER TABLE test_data ADD COLUMN oot tinyint(1) DEFAULT 0') } catch (e) { /* 列可能已存在 */ }
-    // 为已有数据库添加 preferences 列
-    try { await pool.execute("ALTER TABLE personnel ADD COLUMN preferences TEXT COLLATE utf8mb4_unicode_ci DEFAULT NULL") } catch (e) { /* 列可能已存在 */ }
-    // 为已有数据库添加 avatar 列
-    try { await pool.execute("ALTER TABLE personnel ADD COLUMN avatar varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL") } catch (e) { /* 列可能已存在 */ }
-
     // 插入默认数据
     const [[{cnt}]] = await pool.execute('SELECT COUNT(*) as cnt FROM users')
     if (cnt === 0) {
@@ -1984,7 +1983,7 @@ app.post('/api/test-data/validate', requireAdmin, async (req, res) => {
     const params = []
     if (drugId) { sql += ' AND td.drug_id = ?'; params.push(drugId) }
     if (testItemId) { sql += ' AND td.test_item_id = ?'; params.push(testItemId) }
-    if (year) { sql += ' AND YEAR(td.test_date) = ?'; params.push(year) }
+    if (year) { sql += ' AND YEAR(td.report_date) = ?'; params.push(year) }
     const [rows] = await pool.execute(sql, params)
 
     // 1. 规格限校验（status：合格/不合格）
@@ -2064,12 +2063,15 @@ app.get('/api/test-data/export', requireAdmin, async (req, res) => {
     const [items] = await pool.execute('SELECT * FROM test_items WHERE drug_id = ? OR drug_id IS NULL ORDER BY id ASC', [drugId])
 
     const [dataRows] = await pool.execute(`
-      SELECT td.batch_number, td.report_number, td.test_date, td.result,
+      SELECT td.batch_number, td.report_number,
+             td.sampling_date, td.report_date,
+             td.packaging_spec, td.representative_quantity, td.manufacturer,
+             td.result,
              ti.name as item_name, ti.unit, ti.lower_limit, ti.upper_limit
       FROM test_data td
       JOIN test_items ti ON td.test_item_id = ti.id
       WHERE td.drug_id = ?
-      ORDER BY td.test_date DESC, td.batch_number ASC, ti.id ASC
+      ORDER BY td.report_date DESC, td.batch_number ASC, ti.id ASC
     `, [drugId])
 
     const itemNames = items.map(i => i.name)
@@ -2080,6 +2082,11 @@ app.get('/api/test-data/export', requireAdmin, async (req, res) => {
           batch_number: row.batch_number,
           report_number: row.report_number || '',
           test_date: row.test_date || '',
+          sampling_date: row.sampling_date || '',
+          report_date: row.report_date || '',
+          packaging_spec: row.packaging_spec || '',
+          representative_quantity: row.representative_quantity || '',
+          manufacturer: row.manufacturer || '',
           results: {}
         })
       }
@@ -2094,8 +2101,8 @@ app.get('/api/test-data/export', requireAdmin, async (req, res) => {
       catch { return String(d) }
     }
 
-    const headerRow = ['批号', '报告书编号', '报告日期', ...itemNames]
-    const rangeRow = ['', '', '', ...items.map(item => {
+    const headerRow = ['批号', '报告书编号', '取样日期', '报告日期', '包装规格', '代表数量', '生产厂家', ...itemNames]
+    const rangeRow = ['', '', '', '', '', '', '', ...items.map(item => {
       const lo = item.lower_limit
       const hi = item.upper_limit
       const u = item.unit || ''
@@ -2110,7 +2117,11 @@ app.get('/api/test-data/export', requireAdmin, async (req, res) => {
       const row = [
         entry.batch_number,
         entry.report_number,
-        fmtDate(entry.test_date),
+        fmtDate(entry.sampling_date),
+        fmtDate(entry.report_date),
+        entry.packaging_spec,
+        entry.representative_quantity,
+        entry.manufacturer,
         ...itemNames.map(name => {
           const val = entry.results[name]
           if (val === undefined || val === null) return ''
@@ -2131,7 +2142,7 @@ app.get('/api/test-data/export', requireAdmin, async (req, res) => {
     XLSX.utils.book_append_sheet(wb, ws, '检验数据')
 
     ws['!cols'] = [
-      { wch: 22 }, { wch: 22 }, { wch: 14 },
+      { wch: 22 }, { wch: 22 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 14 }, { wch: 22 },
       ...itemNames.map(() => ({ wch: 14 }))
     ]
 
@@ -2147,6 +2158,18 @@ app.get('/api/test-data/export', requireAdmin, async (req, res) => {
     res.status(500).json({ success: false, message: error.message })
   }
 })
+
+async function migrateTestDataColumns() {
+  try {
+    await pool.execute("ALTER TABLE test_data ADD COLUMN sampling_date date DEFAULT NULL")
+    await pool.execute("ALTER TABLE test_data ADD COLUMN report_date date DEFAULT NULL")
+    await pool.execute("ALTER TABLE test_data ADD COLUMN packaging_spec varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL")
+    await pool.execute("ALTER TABLE test_data ADD COLUMN representative_quantity varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL")
+    await pool.execute("ALTER TABLE test_data ADD COLUMN manufacturer varchar(200) COLLATE utf8mb4_unicode_ci DEFAULT NULL")
+    console.log('Migrated test_data table: added sampling_date, report_date, packaging_spec, representative_quantity, manufacturer')
+  } catch (e) { /* columns may already exist or table doesn't exist yet */ }
+}
+migrateTestDataColumns()
 
 async function fixGarbledFilenames() {
   try {

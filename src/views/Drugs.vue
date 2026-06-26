@@ -54,7 +54,7 @@
                 <th>类型</th>
                 <th>批准文号</th>
                 <th>规格</th>
-                <th>生产企业</th>
+                <th>上市许可持有人</th>
                 <th>操作</th>
               </tr>
             </thead>
@@ -158,7 +158,7 @@
             <input type="text" v-model="form.spec" placeholder="如：0.25g">
           </div>
           <div class="form-group">
-            <label>生产企业</label>
+            <label>上市许可持有人</label>
             <input type="text" v-model="form.manufacturer" placeholder="如：XX制药有限公司">
           </div>
         </div>

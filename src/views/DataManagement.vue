@@ -80,7 +80,7 @@
                 <td>{{ row.drug_name || '-' }}{{ row.drug_spec ? ' ' + row.drug_spec : '' }}</td>
                 <td>{{ row.batch_number }}</td>
                 <td>{{ row.report_number || '-' }}</td>
-                <td>{{ row.test_date || '-' }}</td>
+                <td>{{ row.report_date || '-' }}</td>
                 <td>{{ row.test_item_name || '-' }}</td>
                 <td>{{ row.unit || '-' }}</td>
                 <td>{{ row.lower_limit && row.upper_limit ? row.lower_limit + (row.unit||'') + '~' + row.upper_limit + (row.unit||'') : row.lower_limit ? '≥' + row.lower_limit + (row.unit||'') : row.upper_limit ? '≤' + row.upper_limit + (row.unit||'') : '应符合规定' }}</td>
@@ -132,7 +132,11 @@
             </div>
             <div class="form-group"><label>批号 <span style="color:#c62828">*</span></label><input type="text" v-model="manual.batch" placeholder="如：20260501"></div>
             <div class="form-group"><label>报告书编号</label><input type="text" v-model="manual.reportNo" placeholder="如：C01202-250028"></div>
+            <div class="form-group"><label>取样日期</label><input type="date" v-model="manual.samplingDate"></div>
             <div class="form-group"><label>报告日期 <span style="color:#c62828">*</span></label><input type="date" v-model="manual.testDate"></div>
+            <div class="form-group"><label>包装规格</label><input type="text" v-model="manual.packagingSpec" placeholder="如：500g/瓶"></div>
+            <div class="form-group"><label>代表数量</label><input type="text" v-model="manual.repQuantity" placeholder="如：10瓶"></div>
+            <div class="form-group"><label>生产厂家</label><input type="text" v-model="manual.manufacturer" placeholder="如：某制药厂"></div>
           </div>
           <div class="manual-items">
             <div class="manual-item" v-for="(item, idx) in manual.items" :key="idx">
@@ -160,15 +164,15 @@
           <h3><i class="fas fa-info-circle"></i> 文件格式说明</h3>
           <div class="table-preview">
             <table>
-              <thead><tr><th>批号</th><th>报告书编号</th><th>报告日期</th><th>检验项目1</th><th>检验项目2</th><th>...</th></tr></thead>
+              <thead><tr><th>批号</th><th>报告书编号</th><th>取样日期</th><th>报告日期</th><th>包装规格</th><th>代表数量</th><th>生产厂家</th><th>检验项目1</th><th>检验项目2</th><th>...</th></tr></thead>
               <tbody>
-                <tr style="background:#fff8e1"><td></td><td></td><td></td><td>≥98%</td><td>95%～105%</td><td>...</td></tr>
-                <tr><td>AMX20260501</td><td>BG2026-001</td><td>20260510</td><td>98.5</td><td>0.85</td><td>...</td></tr>
-                <tr><td>AMX20260415</td><td>BG2026-002</td><td>20260425</td><td>97.2</td><td>0.92</td><td>...</td></tr>
+                <tr style="background:#fff8e1"><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td>≥98%</td><td>95%～105%</td><td>...</td></tr>
+                <tr><td>AMX20260501</td><td>BG2026-001</td><td>20260508</td><td>20260510</td><td>500g/瓶</td><td>10瓶</td><td>某制药厂</td><td>98.5</td><td>0.85</td><td>...</td></tr>
+                <tr><td>AMX20260415</td><td>BG2026-002</td><td>20260423</td><td>20260425</td><td>500g/瓶</td><td>10瓶</td><td>某制药厂</td><td>97.2</td><td>0.92</td><td>...</td></tr>
               </tbody>
             </table>
           </div>
-          <p>第一行为检验项目表头，第二行为该品种对应项目的标准范围（支持 ≥、≤、～/～ 格式），从第三行开始为检验数据。第一列为批号，第二列为报告书编号，第三列为报告日期（YYYYMMDD）</p>
+          <p>第一行为检验项目表头，第二行为该品种对应项目的标准范围（支持 ≥、≤、～/～ 格式），从第三行开始为检验数据。第一列为批号，第二列为报告书编号，第三列为取样日期（YYYYMMDD），第四列为报告日期（YYYYMMDD），第五列为包装规格，第六列为代表数量，第七列为生产厂家，第八列开始为检验项目</p>
         </div>
 
         <div v-if="canManageData" class="upload-card">
@@ -241,11 +245,19 @@
           <div class="form-group"><label>报告书编号</label><input type="text" v-model="editForm.report_number"></div>
         </div>
         <div class="form-row">
-          <div class="form-group"><label>检验日期</label><input type="date" v-model="editForm.test_date"></div>
-          <div class="form-group"><label>结果</label><input type="text" v-model="editForm.result"></div>
+          <div class="form-group"><label>取样日期</label><input type="date" v-model="editForm.sampling_date"></div>
+          <div class="form-group"><label>报告日期</label><input type="date" v-model="editForm.report_date"></div>
         </div>
         <div class="form-row">
+          <div class="form-group"><label>包装规格</label><input type="text" v-model="editForm.packaging_spec"></div>
+          <div class="form-group"><label>代表数量</label><input type="text" v-model="editForm.representative_quantity"></div>
+          <div class="form-group"><label>生产厂家</label><input type="text" v-model="editForm.manufacturer"></div>
+        </div>
+        <div class="form-row">
+          <div class="form-group"><label>结果</label><input type="text" v-model="editForm.result"></div>
           <div class="form-group"><label>数据上传者</label><input type="text" v-model="editForm.tester"></div>
+        </div>
+        <div class="form-row">
           <div class="form-group"><label>OOT标识</label>
             <select v-model="editForm.oot">
               <option :value="0">否</option>
@@ -399,7 +411,8 @@ const filteredManualDrugs = computed(() => {
 const manualItemOptions = ref([])
 const manualSaving = ref(false)
 const manual = ref({
-  drugId: '', batch: '', reportNo: '', testDate: new Date().toISOString().slice(0, 10),
+  drugId: '', batch: '', reportNo: '', samplingDate: '', testDate: new Date().toISOString().slice(0, 10),
+  packagingSpec: '', repQuantity: '', manufacturer: '',
   items: [{ itemId: '', result: '', unit: '', lo: '', hi: '' }]
 })
 
@@ -407,6 +420,9 @@ function manualCategoryChanged() {
   manual.value.drugId = ''
   manualItemOptions.value = []
   manual.value.items = [{ itemId: '', result: '', unit: '', lo: '', hi: '' }]
+  manual.value.packagingSpec = ''
+  manual.value.repQuantity = ''
+  manual.value.manufacturer = ''
 }
 
 async function onDrugChange() {
@@ -460,7 +476,11 @@ async function saveManual() {
           test_item_id: item.itemId,
           batch_number: manual.value.batch.trim(),
           report_number: manual.value.reportNo.trim(),
-          test_date: manual.value.testDate,
+          sampling_date: manual.value.samplingDate || null,
+          report_date: manual.value.testDate || null,
+          packaging_spec: manual.value.packagingSpec.trim() || null,
+          representative_quantity: manual.value.repQuantity.trim() || null,
+          manufacturer: manual.value.manufacturer.trim() || null,
           result: result,
           tester: (JSON.parse(localStorage.getItem('current_user') || '{}').username) || 'admin'
         })
@@ -468,7 +488,8 @@ async function saveManual() {
     }
     alert('保存成功')
     manual.value = {
-      drugId: '', batch: '', reportNo: '', testDate: new Date().toISOString().slice(0, 10),
+      drugId: '', batch: '', reportNo: '', samplingDate: '', testDate: new Date().toISOString().slice(0, 10),
+      packagingSpec: '', repQuantity: '', manufacturer: '',
       items: [{ itemId: '', result: '', unit: '', lo: '', hi: '' }]
     }
     manualItemOptions.value = []
@@ -599,11 +620,12 @@ async function handleImport() {
 function openEdit(row) {
   editForm.value = {
     id: row.id, batch_number: row.batch_number || '',
-    test_date: row.test_date ? row.test_date.slice(0, 10) : '',
+    report_number: row.report_number || '',
+    sampling_date: row.sampling_date ? row.sampling_date.slice(0, 10) : '',
+    report_date: row.report_date ? row.report_date.slice(0, 10) : (row.test_date ? row.test_date.slice(0, 10) : ''),
     result: row.result || '', unit: row.unit || '',
     tester: row.tester || '',
-    oot: row.oot != null ? row.oot : 0, status: row.status || 'pass',
-    report_number: row.report_number || ''
+    oot: row.oot != null ? row.oot : 0, status: row.status || 'pass'
   }
   showEdit.value = true
 }
@@ -619,6 +641,12 @@ async function handleEditSave() {
     delete body.unit
     // oot 转为整数
     body.oot = body.oot ? 1 : 0
+    // 兼容旧数据未设置新字段
+    if (!body.sampling_date) body.sampling_date = null
+    if (!body.report_date) body.report_date = null
+    if (!body.packaging_spec) body.packaging_spec = null
+    if (!body.representative_quantity) body.representative_quantity = null
+    if (!body.manufacturer) body.manufacturer = null
     const d = await authFetch(`/api/test-data/${body.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },

@@ -14,7 +14,7 @@
               <span class="tag blue">规格: {{ currentDrug.spec }}</span>
             </div>
             <div class="drug-meta">
-              <span>生产企业: <strong>{{ currentDrug.manufacturer }}</strong></span>
+              <span>上市许可持有人: <strong>{{ currentDrug.manufacturer }}</strong></span>
               <span>数据条数: <strong>{{ stats.count }}条</strong></span>
             </div>
           </div>
