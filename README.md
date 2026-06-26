@@ -164,8 +164,9 @@ cd /home/web/html/lab\_trend
 
 1. 确保后端服务已启动（见第十步）
 2. 在浏览器中访问 `http://服务器IP:5173/init`
-3. 点击「初始化数据库」按钮，系统会自动创建所有表并插入默认数据
-4. 初始化完成后，页面会显示各表创建状态
+3. 按向导依次完成：数据库连接设置 → 测试连接 → 开始初始化
+4. 系统自动创建所有数据表（用户表、药品表、检验项目表、检验数据表（含取样日期、报告日期、包装规格、代表数量、上市许可持有人等列）、人员表、报告表、分类表、数据导入表、预警规则表、预警事件表、登录日志表、质量标准表等），并在表为空时插入默认数据（管理员账号 admin/admin123、6 个默认分类、5 条默认预警规则）
+5. 初始化完成后前往登录页登录
 
 **方式二：手动导入 SQL**
 
@@ -185,7 +186,7 @@ CREATE TABLE IF NOT EXISTS users (
   username varchar(50) COLLATE utf8mb4\_unicode\_ci NOT NULL,
   password varchar(255) COLLATE utf8mb4\_unicode\_ci NOT NULL,
   real\_name varchar(50) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  role varchar(20) COLLATE utf8mb4\_unicode\_ci DEFAULT 'user',
+  role varchar(20) COLLATE utf8mb4\_unicode\_ci DEFAULT '普通用户',
   created\_at timestamp NULL DEFAULT CURRENT\_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY username (username)
@@ -223,6 +224,11 @@ CREATE TABLE IF NOT EXISTS test\_data (
   report\_number varchar(50) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
   production\_date date DEFAULT NULL,
   test\_date date DEFAULT NULL,
+  sampling\_date date DEFAULT NULL,
+  report\_date date DEFAULT NULL,
+  packaging\_spec varchar(100) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
+  representative\_quantity varchar(50) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
+  manufacturer varchar(200) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
   result text COLLATE utf8mb4\_unicode\_ci,
   deviation varchar(20) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
   tester varchar(50) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
@@ -245,8 +251,10 @@ CREATE TABLE IF NOT EXISTS personnel (
   position varchar(50) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
   phone varchar(20) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
   email varchar(100) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  role varchar(20) COLLATE utf8mb4\_unicode\_ci DEFAULT 'user',
+  role varchar(20) COLLATE utf8mb4\_unicode\_ci DEFAULT '普通用户',
   status tinyint DEFAULT '1',
+  preferences TEXT COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
+  avatar varchar(255) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
   entry\_date date DEFAULT NULL,
   created\_at timestamp NULL DEFAULT CURRENT\_TIMESTAMP,
   PRIMARY KEY (id),
@@ -294,15 +302,69 @@ CREATE TABLE IF NOT EXISTS alert\_rules (
   PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4\_unicode\_ci;
 
+-- 预警事件表
+CREATE TABLE IF NOT EXISTS alert\_events (
+  id int NOT NULL AUTO\_INCREMENT,
+  rule\_id int DEFAULT NULL,
+  title varchar(200) COLLATE utf8mb4\_unicode\_ci NOT NULL,
+  description text COLLATE utf8mb4\_unicode\_ci,
+  alert\_type varchar(20) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
+  status varchar(20) COLLATE utf8mb4\_unicode\_ci DEFAULT 'pending',
+  PRIMARY KEY (id),
+  KEY rule\_id (rule\_id),
+  CONSTRAINT alert\_events\_ibfk\_1 FOREIGN KEY (rule\_id) REFERENCES alert\_rules (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4\_unicode\_ci;
+
+-- 登录日志表
+CREATE TABLE IF NOT EXISTS login\_logs (
+  id int NOT NULL AUTO\_INCREMENT,
+  username varchar(50) COLLATE utf8mb4\_unicode\_ci NOT NULL,
+  login\_time timestamp DEFAULT CURRENT\_TIMESTAMP,
+  ip\_address varchar(45) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
+  success tinyint(1) DEFAULT '0',
+  fail\_reason varchar(255) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
+  PRIMARY KEY (id),
+  KEY username (username)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4\_unicode\_ci;
+
+-- 质量标准表
+CREATE TABLE IF NOT EXISTS quality\_standards (
+  id int NOT NULL AUTO\_INCREMENT,
+  drug\_id int NOT NULL,
+  content text COLLATE utf8mb4\_unicode\_ci,
+  updated\_at timestamp NULL DEFAULT CURRENT\_TIMESTAMP ON UPDATE CURRENT\_TIMESTAMP,
+  PRIMARY KEY (id),
+  UNIQUE KEY drug\_id (drug\_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4\_unicode\_ci;
+
+-- 质量标准文件表
+CREATE TABLE IF NOT EXISTS quality\_standard\_files (
+  id int NOT NULL AUTO\_INCREMENT,
+  drug\_id int NOT NULL,
+  filename varchar(255) COLLATE utf8mb4\_unicode\_ci NOT NULL,
+  original\_name varchar(255) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
+  file\_size int DEFAULT '0',
+  created\_at timestamp NULL DEFAULT CURRENT\_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY drug\_id (drug\_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4\_unicode\_ci;
+
 -- 插入默认管理员账号（用户名: admin, 密码: admin123）
--- 密码已使用 bcrypt 加密，请勿手动修改
-INSERT INTO users (username, password, real\_name, role) VALUES ('admin', '$2b$10$JQASA/zIM2/JR1k1ETXvGOYtYeoz1nqb8zebFym2R2hVERQDKTHwG', '系统管理员', 'admin') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4\_unicode\_ci;
+INSERT IGNORE INTO users (username, password, real\_name, role) VALUES ('admin', '$2b$10$JQASA/zIM2/JR1k1ETXvGOYtYeoz1nqb8zebFym2R2hVERQDKTHwG', '系统管理员', 'admin');
 
 -- 插入默认人员记录
-INSERT INTO personnel (name, username, department, position, role, status) VALUES ('系统管理员', 'admin', '管理部', '系统管理员', 'admin', 1);
+INSERT IGNORE INTO personnel (name, username, department, position, role, status) VALUES ('系统管理员', 'admin', '管理部', '系统管理员', 'admin', 1);
 
 -- 插入默认分类
-INSERT INTO categories (name) VALUES  ('化学药品'),  ('中成药'),  ('原料'),  ('辅料'),  ('中药材'),  ('中药饮片');
+INSERT IGNORE INTO categories (name) VALUES ('化学药品'), ('中成药'), ('原料'), ('辅料'), ('中药材'), ('中药饮片');
+
+-- 插入默认预警规则
+INSERT IGNORE INTO alert\_rules (name, description, enabled) VALUES
+('含量测定结果超出标准范围', '当含量测定结果超出标准上下限时，自动标记为OOS并通知质量负责人', 1),
+('连续3批趋势偏离（Westgard规则）', '当同一品种同一项目连续3批数据呈单调上升或下降趋势时触发OOT预警', 1),
+('RSD超过预设阈值', '当平行样相对标准偏差超过预设阈值时触发预警', 1),
+('仪器校准到期提醒', '当检验仪器校准/检定证书即将到期时发送提醒通知', 1),
+('标准物质有效期监控', '当标准物质、对照品有效期即将到期时发送提醒', 0);
 
 EXIT
 ```
@@ -609,27 +671,34 @@ lab\_trend/
 │   └── reports/            # PDF 报告文件
 ├── server/
 │   ├── package.json        # 后端依赖
-│   ├── server.js           # 后端 API 服务
-│   └── config.json         # 系统设置
+│   ├── server.js           # 后端 API 服务（含数据库初始化逻辑）
+│   ├── db.config.json      # 数据库连接配置
+│   └── config.json         # 系统设置（OOT规则、时区等）
 ├── src/
 │   ├── main.js             # Vue 入口
 │   ├── App.vue             # 根组件
+│   ├── theme.js            # 主题系统（7 套主题）
+│   ├── role.js             # 角色权限定义
 │   ├── router/index.js     # 路由配置
-│   ├── utils/api.js        # API 请求封装
-│   ├── components/         # 公共组件
+│   ├── utils/
+│   │   ├── api.js          # API 请求封装（含 JWT 鉴权）
+│   │   └── useTimezone.js  # 时区格式化工具
+│   ├── components/
 │   │   ├── Sidebar.vue     # 侧边栏导航
 │   │   └── TopBar.vue      # 顶部导航栏
-│   └── views/              # 页面组件
+│   └── views/
 │       ├── Login.vue       # 登录页
 │       ├── Dashboard.vue   # 数据趋势分析首页
-│       ├── TrendDetail.vue # 趋势分析详情页
+│       ├── TrendDetail.vue # 趋势分析详情页（SVG 图表）
 │       ├── Drugs.vue       # 品种管理
 │       ├── TestItems.vue   # 检验项目管理
-│       ├── DataManagement.vue # 检验数据管理
+│       ├── DataManagement.vue # 检验数据管理（导入/导出/手动录入）
 │       ├── Reports.vue     # 检验报告管理
 │       ├── Personnel.vue   # 人员管理
-│       ├── Alert.vue       # OOS/OOT 预警
-│       └── Settings.vue    # 系统设置
+│       ├── Alert.vue       # OOS/OOT 预警管理
+│       ├── QualityStandard.vue # 质量标准文件管理
+│       ├── Settings.vue    # 系统设置
+│       └── DatabaseInit.vue  # 数据库初始化向导
 └── legacy/                 # 旧版静态页面（已废弃）
 ```
 
@@ -647,35 +716,96 @@ lab\_trend/
 
 ## API 接口概览
 
+### 认证与系统
 |方法|路径|说明|
 |-|-|-|
 |POST|/api/login|用户登录|
-|GET|/api/stats|首页统计|
-|GET|/api/test-data|检验数据列表|
-|GET|/api/test-data/manage|数据管理列表|
+|GET|/api/auth/check|验证登录状态|
+|GET|/api/db-init-status|查询数据库初始化状态|
+|GET|/api/db-config|获取数据库连接配置|
+|POST|/api/db-config|保存数据库连接配置|
+|POST|/api/db-test-connection|测试数据库连接|
+|POST|/api/init-database|初始化数据库（创建表、插入默认数据）|
+
+### 检验数据
+|方法|路径|说明|
+|-|-|-|
+|GET|/api/stats|首页统计概览|
+|GET|/api/test-data|趋势分析数据列表|
+|GET|/api/test-data/manage|数据管理列表（支持品种、项目、年份筛选）|
 |POST|/api/test-data|新增检验数据|
 |PUT|/api/test-data/:id|修改检验数据|
 |DELETE|/api/test-data/:id|删除检验数据|
-|GET|/api/analysis|趋势分析数据|
+|POST|/api/test-data/validate|批量校验数据状态（合格/不合格/OOT）|
+|GET|/api/test-data/export|按品种导出 Excel|
+|GET|/api/analysis|趋势分析详情（含统计、控制限）|
+|GET|/api/trend/:drugId/:testItemId|最近 20 批趋势数据|
+
+### 数据导入
+|方法|路径|说明|
+|-|-|-|
+|POST|/api/data/import|Excel 导入检验数据（支持标准范围行）|
+|GET|/api/data/imports|导入历史记录|
+|DELETE|/api/data/imports|清除导入历史|
+
+### 药品（品种）
+|方法|路径|说明|
+|-|-|-|
 |GET|/api/drugs|药品列表|
 |POST|/api/drugs|新增药品|
 |PUT|/api/drugs/:id|修改药品|
 |DELETE|/api/drugs/:id|删除药品|
-|GET|/api/test-items|检验项目列表|
+|GET|/api/drugs/export|导出药品 Excel|
+|POST|/api/drugs/import|Excel 导入药品|
+|GET|/api/drug-categories|药品分类列表|
+
+### 检验项目
+|方法|路径|说明|
+|-|-|-|
+|GET|/api/test-items|检验项目列表（支持按品种筛选）|
 |POST|/api/test-items|新增检验项目|
 |PUT|/api/test-items/:id|修改检验项目|
 |DELETE|/api/test-items/:id|删除检验项目|
+
+### 人员管理
+|方法|路径|说明|
+|-|-|-|
 |GET|/api/personnel|人员列表|
 |POST|/api/personnel|新增人员|
 |PUT|/api/personnel/:id|修改人员|
 |DELETE|/api/personnel/:id|删除人员|
-|GET|/api/reports|报告列表|
-|POST|/api/reports/upload|上传报告|
+
+### 检验报告
+|方法|路径|说明|
+|-|-|-|
+|GET|/api/reports|报告列表（支持按品种、批号筛选）|
+|POST|/api/reports/upload|上传报告（PDF/Word）|
 |DELETE|/api/reports/:id|删除报告|
-|POST|/api/data/import|Excel 导入|
-|GET|/api/settings|获取设置|
-|PUT|/api/settings|保存设置|
-|GET|/api/db-version|数据库版本|
+
+### 质量标准
+|方法|路径|说明|
+|-|-|-|
+|GET|/api/quality-standard/:drugId|获取质量标准文本及文件列表|
+|PUT|/api/quality-standard/:drugId|保存质量标准文本|
+|POST|/api/quality-standard/:drugId/upload|上传质量标准文件|
+|DELETE|/api/quality-standard/files/:fileId|删除质量标准文件|
+|GET|/api/quality-standard/:drugId/preview/:fileId|预览 .docx 转 HTML|
+
+### 预警管理
+|方法|路径|说明|
+|-|-|-|
+|GET|/api/alert/rules|预警规则列表|
+|POST|/api/alert/rules|新增预警规则|
+|PUT|/api/alert/rules/:id|修改预警规则|
+|DELETE|/api/alert/rules/:id|删除预警规则|
+|GET|/api/alert/events|预警事件列表|
+|PUT|/api/alert/events/:id|更新预警事件状态|
+
+### 系统设置
+|方法|路径|说明|
+|-|-|-|
+|GET|/api/settings|获取系统设置（OOT规则、预警参数、时区等）|
+|PUT|/api/settings|保存系统设置|
 
 
 
