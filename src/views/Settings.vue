@@ -69,6 +69,24 @@
           </div>
 
           <div class="setting-card">
+            <div class="card-icon"><i class="fas fa-globe"></i></div>
+            <h3>时区设置</h3>
+            <div class="card-body">
+              <div class="field">
+                <label>显示时区</label>
+                <select v-model="timezoneValue">
+                  <option v-for="tz in timezoneOptions" :key="tz.value" :value="tz.value">{{ tz.label }}</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>当前时间（{{ timezoneLabel }}）</label>
+                <input type="text" :value="localTime" disabled>
+              </div>
+              <button class="save-btn" @click="saveTimezone">保存时区</button>
+            </div>
+          </div>
+
+          <div class="setting-card">
             <div class="card-icon"><i class="fas fa-database"></i></div>
             <h3>系统概况</h3>
             <div class="card-body">
@@ -87,10 +105,11 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
 import { authFetch } from '../utils/api.js'
+import { getCurrentTimezone, setCurrentTimezone, COMMON_TIMEZONES } from '../utils/useTimezone.js'
 
 const lab = ref({
   name: '药品检验实验室',
@@ -115,6 +134,29 @@ const dbInfo = ref({
 })
 
 const version = ref('v2.1.0')
+const timezoneValue = ref(getCurrentTimezone())
+const timezoneOptions = COMMON_TIMEZONES
+const localTime = ref('')
+let timer = null
+
+const timezoneLabel = computed(() => {
+  const tz = timezoneOptions.find(t => t.value === timezoneValue.value)
+  return tz ? tz.label : timezoneValue.value
+})
+
+function updateLocalTime() {
+  const tz = timezoneValue.value
+  localTime.value = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: tz,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false
+  }).format(new Date())
+}
 
 onMounted(async () => {
   try {
@@ -139,8 +181,18 @@ onMounted(async () => {
       if (r.data.oosNotify !== undefined) alertConfig.value.oosNotify = r.data.oosNotify
       if (r.data.rsdLimit) alertConfig.value.rsdLimit = r.data.rsdLimit
       if (r.data.calibrateDays) alertConfig.value.calibrateDays = r.data.calibrateDays
+      if (r.data.timezone) {
+        timezoneValue.value = r.data.timezone
+        setCurrentTimezone(r.data.timezone)
+      }
     }
   } catch {}
+  updateLocalTime()
+  timer = setInterval(updateLocalTime, 1000)
+})
+
+onUnmounted(() => {
+  if (timer) clearInterval(timer)
 })
 
 async function saveLab() { alert('实验室信息已保存') }
@@ -153,6 +205,21 @@ async function saveAlert() {
     })
     if (r.success) alert('预警参数已保存')
     else alert(r.message || '保存失败')
+  } catch { alert('保存失败') }
+}
+async function saveTimezone() {
+  try {
+    const r = await authFetch('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ timezone: timezoneValue.value })
+    })
+    if (r.success) {
+      setCurrentTimezone(timezoneValue.value)
+      alert('时区已保存')
+    } else {
+      alert(r.message || '保存失败')
+    }
   } catch { alert('保存失败') }
 }
 </script>

@@ -80,7 +80,7 @@
                   <a class="btn-save" :href="authUrl('/api/quality-standard/files/serve/' + previewFile.id)" target="_blank" style="display:inline-flex;align-items:center;gap:8px;text-decoration:none"><i class="fas fa-download"></i> 下载查看</a>
                 </div>
               </div>
-          </div>
+            </div>
         </div>
       </div>
     </div>
@@ -272,12 +272,6 @@ async function deleteFile(fileId) {
 .close-preview { background: none; border: none; font-size: 16px; color: #90a4ae; cursor: pointer; }
 .close-preview:hover { color: #c62828; }
 .preview-area iframe { width: 100%; height: 600px; border: none; }
-.preview-tools { display: flex; align-items: center; gap: 6px; }
-.preview-tools button { background: none; border: 1px solid #e0e0e0; border-radius: 6px; padding: 4px 8px; cursor: pointer; font-size: 13px; color: #546e7a; }
-.preview-tools button:hover { background: #e8eaf6; border-color: #1a237e; color: #1a237e; }
-.zoom-level { font-size: 12px; color: #78909c; min-width: 36px; text-align: center; font-weight: 600; }
-.image-preview { padding: 20px; text-align: center; overflow: auto; min-height: 200px; display: flex; align-items: flex-start; justify-content: center; }
-.image-preview img { border-radius: 8px; box-shadow: 0 2px 12px rgba(0,0,0,0.1); transition: transform 0.2s; }
 .word-preview { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 60px 20px; color: #90a4ae; }
 .word-preview i { font-size: 48px; color: #1565c0; }
 .word-preview p { font-size: 14px; }

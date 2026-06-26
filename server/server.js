@@ -8,6 +8,7 @@ import jwt from 'jsonwebtoken'
 const SALT_ROUNDS = 10
 const JWT_SECRET = process.env.JWT_SECRET || 'trend-analysis-jwt-secret-' + Date.now()
 const JWT_EXPIRES_IN = '24h'
+const nowUTC = () => new Date().toISOString().slice(0, 19).replace('T', ' ')
 
 const app = express()
 const PORT = 3001
@@ -15,7 +16,7 @@ const PORT = 3001
 app.use(cors())
 app.use(express.json())
 
-const PUBLIC_ROUTES = ['/api/login', '/api/auth/check', '/api/init-database']
+const PUBLIC_ROUTES = ['/api/login', '/api/auth/check', '/api/init-database', '/api/db-config', '/api/db-test-connection', '/api/db-init-status']
 
 function authenticate(req, res, next) {
   if (PUBLIC_ROUTES.includes(req.path)) return next()
@@ -52,7 +53,8 @@ let dbConfig = {
   port: 3306,
   charset: 'UTF8MB4_UNICODE_CI',
   waitForConnections: true,
-  connectionLimit: 10
+  connectionLimit: 10,
+  dateStrings: true
 }
 const DB_CONFIG_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'db.config.json')
 try {
@@ -98,18 +100,53 @@ app.get('/api/auth/check', async (req, res) => {
 })
 
 // 登录验证
+// 暴力登录防护（内存记录）
+const loginAttempts = new Map()
+
+function checkBruteForce(ip) {
+  const record = loginAttempts.get(ip)
+  if (!record) return null
+  const elapsed = Date.now() - record.firstAttempt
+  if (elapsed > 5 * 60 * 1000) {
+    loginAttempts.delete(ip)
+    return null
+  }
+  if (record.count >= 5) {
+    const remaining = Math.ceil((5 * 60 * 1000 - elapsed) / 1000 / 60)
+    return remaining
+  }
+  return null
+}
+
+function recordFailedAttempt(ip) {
+  const record = loginAttempts.get(ip)
+  if (!record || Date.now() - record.firstAttempt > 5 * 60 * 1000) {
+    loginAttempts.set(ip, { count: 1, firstAttempt: Date.now() })
+  } else {
+    record.count++
+  }
+}
+
 app.post('/api/login', async (req, res) => {
   try {
     const { username, password } = req.body
     const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip || req.socket.remoteAddress
+
+    // 暴力登录防护
+    const lockRemaining = checkBruteForce(ip)
+    if (lockRemaining !== null) {
+      return res.json({ success: false, message: `登录尝试过于频繁，请 ${lockRemaining} 分钟后再试` })
+    }
+
     const [rows] = await pool.execute(
       'SELECT id, username, password, real_name, role FROM users WHERE username = ?',
       [username]
     )
     if (rows.length > 0 && await bcrypt.compare(password, rows[0].password)) {
+      loginAttempts.delete(ip)
       await pool.execute(
-        'INSERT INTO login_logs (username, login_time, ip_address, success) VALUES (?, NOW(), ?, 1)',
-        [username, ip]
+        'INSERT INTO login_logs (username, login_time, ip_address, success) VALUES (?, ?, ?, 1)',
+        [username, nowUTC(), ip]
       )
       const { password: _, ...data } = rows[0]
       data.defaultPassword = password === '123456'
@@ -121,9 +158,10 @@ app.post('/api/login', async (req, res) => {
       res.json({ success: true, data })
     } else {
       const reason = rows.length === 0 ? '用户不存在' : '密码错误'
+      recordFailedAttempt(ip)
       await pool.execute(
-        'INSERT INTO login_logs (username, login_time, ip_address, success, fail_reason) VALUES (?, NOW(), ?, 0, ?)',
-        [username, ip, reason]
+        'INSERT INTO login_logs (username, login_time, ip_address, success, fail_reason) VALUES (?, ?, ?, 0, ?)',
+        [username, nowUTC(), ip, reason]
       )
       res.json({ success: false, message: '用户名或密码错误' })
     }
@@ -708,8 +746,8 @@ app.post('/api/personnel', requireAdmin, async (req, res) => {
     await conn.execute("SET NAMES utf8mb4")
     try {
       const [result] = await conn.execute(
-        'INSERT INTO personnel (name, username, department, position, phone, email, role, status, entry_date) VALUES (?,?,?,?,?,?,?,?,?)',
-        [name, username, department, position, phone, email, role || 'user', status !== undefined ? status : 1, entryDate || null]
+        'INSERT INTO personnel (name, username, department, position, phone, email, role, status, entry_date, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+        [name, username, department, position, phone, email, role || 'user', status !== undefined ? status : 1, entryDate || null, nowUTC()]
       )
       const hashed = await bcrypt.hash('123456', SALT_ROUNDS)
       await conn.execute(
@@ -1118,7 +1156,16 @@ app.post('/api/reports/upload', upload.single('file'), async (req, res) => {
     const safeName = drugName.replace(/[\\/:*?"<>|]/g, '_')
     const safeBatch = (batch || '').replace(/[\\/:*?"<>|]/g, '_')
 
-    const relDir = path.join(safeCat, safeName)
+    // 从批号提取年份和月份（前2位年份，中间2位月份）
+    let yearMonthDir = ''
+    if (safeBatch && safeBatch.length >= 4) {
+      const yy = safeBatch.substring(0, 2)
+      const mm = safeBatch.substring(2, 4)
+      const yyyy = parseInt(yy) < 70 ? '20' + yy : '19' + yy
+      yearMonthDir = path.join(yyyy + '年', mm + '月')
+    }
+
+    const relDir = yearMonthDir ? path.join(safeCat, safeName, yearMonthDir) : path.join(safeCat, safeName)
     const targetDir = path.join(uploadDir, relDir)
     if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true })
 
@@ -1131,9 +1178,10 @@ app.post('/api/reports/upload', upload.single('file'), async (req, res) => {
     if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath)
     fs.renameSync(oldPath, targetPath)
 
+    const originalName = (() => { try { return Buffer.from(req.file.originalname, 'latin1').toString('utf8') } catch { return req.file.originalname } })()
     await pool.execute(
-      'INSERT INTO reports (drug_id, batch_number, filename, original_name, file_size) VALUES (?,?,?,?,?)',
-      [drugId, batch || null, relPath, req.file.originalname, req.file.size]
+      'INSERT INTO reports (drug_id, batch_number, filename, original_name, file_size, created_at) VALUES (?,?,?,?,?,?)',
+      [drugId, batch || null, relPath, originalName, req.file.size, nowUTC()]
     )
     res.json({ success: true, filename: relPath })
   } catch (error) {
@@ -1163,10 +1211,16 @@ app.get('/api/reports', async (req, res) => {
       LEFT JOIN drugs d ON r.drug_id = d.id
       ORDER BY r.created_at DESC
     `)
-    res.json({ success: true, data: rows.map(r => ({
-      ...r,
-      display_name: r.batch_number ? `${r.drug_name || ''}-${r.batch_number}.pdf` : r.filename
-    })) })
+    res.json({ success: true, data: rows.map(r => {
+      if (r.original_name) {
+        const decoded = Buffer.from(r.original_name, 'latin1').toString('utf8')
+        const roundtrip = Buffer.from(decoded, 'utf8').toString('latin1')
+        if (roundtrip === r.original_name && decoded !== r.original_name) {
+          r.original_name = decoded
+        }
+      }
+      return { ...r, display_name: r.batch_number ? `${r.drug_name || ''}-${r.batch_number}.pdf` : r.filename }
+    }) })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
   }
@@ -1475,7 +1529,7 @@ app.post('/api/data/import', requireAdmin, dataUpload.single('file'), async (req
         }
       }
       const fileName = (() => { try { return Buffer.from(req.file.originalname, 'latin1').toString('utf8') } catch { return req.file.originalname } })()
-      await conn.execute('INSERT INTO data_imports (filename, total_rows, batch_count) VALUES (?,?,?)', [fileName, importCount, rows.length - 2])
+      await conn.execute('INSERT INTO data_imports (filename, total_rows, batch_count, created_at) VALUES (?,?,?,?)', [fileName, importCount, rows.length - 2, nowUTC()])
       let msg = `成功导入 ${importCount} 条数据（${rows.length - 2} 批次）`
       if (skippedCount) msg += `，跳过 ${skippedCount} 条已存在数据`
       if (errors.length) msg += `，${errors.length} 条失败`
@@ -1628,22 +1682,98 @@ app.get('/api/db-version', async (req, res) => {
   }
 })
 
+// 检查数据库是否已初始化（是否有数据）
+app.get('/api/db-init-status', async (req, res) => {
+  try {
+    let initialized = false
+    let tableCount = 0
+    try {
+      const [tables] = await pool.execute("SELECT COUNT(*) as cnt FROM information_schema.tables WHERE table_schema = ?", [dbConfig.database])
+      tableCount = tables[0].cnt
+    } catch {}
+    try {
+      const [[{ cnt }]] = await pool.execute('SELECT COUNT(*) as cnt FROM users')
+      if (cnt > 0) initialized = true
+    } catch {}
+    res.json({ success: true, data: { initialized, tableCount } })
+  } catch (error) {
+    res.json({ success: true, data: { initialized: false, tableCount: 0 } })
+  }
+})
+
+// 获取数据库配置（密码脱敏）
+app.get('/api/db-config', (req, res) => {
+  try {
+    let config = {}
+    if (fs.existsSync(DB_CONFIG_PATH)) {
+      config = JSON.parse(fs.readFileSync(DB_CONFIG_PATH, 'utf-8'))
+    }
+    const safe = { ...config }
+    if (safe.password) safe.password = '******'
+    res.json({ success: true, data: safe })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 保存数据库配置
+app.post('/api/db-config', (req, res) => {
+  try {
+    const { host, port, user, password, database } = req.body
+    if (!host || !port || !user || !database) {
+      return res.status(400).json({ success: false, message: '请填写完整的数据库连接信息' })
+    }
+    let existing = {}
+    if (fs.existsSync(DB_CONFIG_PATH)) {
+      existing = JSON.parse(fs.readFileSync(DB_CONFIG_PATH, 'utf-8'))
+    }
+    const newConfig = {
+      host,
+      user,
+      password: (password && password !== '******') ? password : (existing.password || ''),
+      database,
+      port: parseInt(port) || 3306,
+      charset: existing.charset || 'UTF8MB4_UNICODE_CI',
+      waitForConnections: true,
+      connectionLimit: 10
+    }
+    fs.writeFileSync(DB_CONFIG_PATH, JSON.stringify(newConfig, null, 2), 'utf-8')
+    res.json({ success: true, message: '数据库配置已保存，重启后端服务后生效' })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 测试数据库连接
+app.post('/api/db-test-connection', async (req, res) => {
+  let conn
+  try {
+    const { host, port, user, password, database } = req.body
+    let pw = password
+    if (pw === '******') {
+      try {
+        const existing = JSON.parse(fs.readFileSync(DB_CONFIG_PATH, 'utf-8'))
+        pw = existing.password || ''
+      } catch {}
+    }
+    conn = await mysql.createConnection({
+      host, user, password: pw || '', database,
+      port: parseInt(port) || 3306, connectTimeout: 5000
+    })
+    const [[row]] = await conn.execute('SELECT VERSION() as version')
+    res.json({ success: true, message: `连接成功，MySQL 版本：${row.version}` })
+  } catch (error) {
+    res.status(500).json({ success: false, message: `连接失败：${error.message}` })
+  } finally {
+    if (conn) try { await conn.end() } catch {}
+  }
+})
+
 app.post('/api/init-database', async (req, res) => {
   try {
     const [[{ userCount }]] = await pool.execute('SELECT COUNT(*) as userCount FROM users')
     if (userCount > 0) {
-      const authHeader = req.headers.authorization
-      if (!authHeader || !authHeader.startsWith('Bearer ')) {
-        return res.status(401).json({ success: false, message: '请先登录' })
-      }
-      try {
-        const decoded = jwt.verify(authHeader.split(' ')[1], JWT_SECRET)
-        if (decoded.role !== 'admin') {
-          return res.status(403).json({ success: false, message: '仅管理员可执行此操作' })
-        }
-      } catch {
-        return res.status(401).json({ success: false, message: '登录已过期，请重新登录' })
-      }
+      return res.status(400).json({ success: false, message: '数据库已初始化，不允许重复操作' })
     }
     const sqls = [
       `CREATE TABLE IF NOT EXISTS users (
@@ -1709,7 +1839,9 @@ app.post('/api/init-database', async (req, res) => {
         email varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
         role varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT '普通用户',
         status tinyint DEFAULT '1',
-        entry_date date DEFAULT NULL,
+        preferences TEXT COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+	avatar varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+	entry_date date DEFAULT NULL,
         created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (id),
         UNIQUE KEY username (username)
@@ -1767,7 +1899,7 @@ app.post('/api/init-database', async (req, res) => {
       `CREATE TABLE IF NOT EXISTS login_logs (
         id int NOT NULL AUTO_INCREMENT,
         username varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
-        login_time datetime DEFAULT CURRENT_TIMESTAMP,
+        login_time timestamp DEFAULT CURRENT_TIMESTAMP,
         ip_address varchar(45) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
         success tinyint(1) DEFAULT '0',
         fail_reason varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,

@@ -214,17 +214,19 @@
             <h3><i class="fas fa-history"></i> 导入历史</h3>
             <button v-if="canManageData && imports.length" class="clear-btn" @click="clearImports"><i class="fas fa-trash-alt"></i> 清除记录</button>
           </div>
-          <table>
-            <thead><tr><th>文件名</th><th>数据条数</th><th>批次数量</th><th>导入时间</th></tr></thead>
-            <tbody>
-              <tr v-for="imp in imports" :key="imp.id">
-                <td>{{ imp.filename }}</td><td>{{ imp.total_rows }}</td><td>{{ imp.batch_count }}</td><td>{{ imp.created_at }}</td>
-              </tr>
-              <tr v-if="imports.length === 0">
-                <td colspan="4" style="text-align:center;padding:40px;color:#90a4ae">暂无导入记录</td>
-              </tr>
-            </tbody>
-          </table>
+          <div class="import-table-wrap">
+            <table>
+              <thead><tr><th>文件名</th><th>数据条数</th><th>批次数量</th><th>导入时间</th></tr></thead>
+              <tbody>
+                <tr v-for="imp in imports" :key="imp.id">
+                  <td>{{ imp.filename }}</td><td>{{ imp.total_rows }}</td><td>{{ imp.batch_count }}</td><td>{{ formatUTCDateTime(imp.created_at) }}</td>
+                </tr>
+                <tr v-if="imports.length === 0">
+                  <td colspan="4" style="text-align:center;padding:40px;color:#90a4ae">暂无导入记录</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     </div>
@@ -273,6 +275,7 @@ import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
 import { canManage } from '../role.js'
 import { authFetch, authDownload } from '../utils/api.js'
+import { formatUTCDateTime } from '../utils/useTimezone.js'
 
 const imports = ref([])
 const drugs = ref([])
@@ -779,6 +782,7 @@ async function exportData() {
 .table-header h3 { font-size: 16px; color: var(--header-color, #1a237e); }
 .clear-btn { padding: 6px 14px; border: 1px solid #e0e0e0; border-radius: 8px; background: white; color: #c62828; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 5px; }
 .clear-btn:hover { background: #ffebee; border-color: #c62828; }
+.import-table-wrap { max-height: 390px; overflow-y: auto; }
 .page-size { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #78909c; }
 .page-size select { padding: 4px 8px; border: 1px solid #e0e0e0; border-radius: 6px; font-size: 12px; outline: none; }
 

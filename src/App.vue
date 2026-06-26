@@ -11,11 +11,14 @@ onMounted(() => {
     const prefs = JSON.parse(localStorage.getItem('trend-prefs'))
     if (prefs && prefs.theme) {
       applyTheme(prefs.theme)
-      return
+    } else {
+      const saved = localStorage.getItem('trend-theme')
+      applyTheme(saved || 'default')
     }
-  } catch {}
-  const saved = localStorage.getItem('trend-theme')
-  applyTheme(saved || 'default')
+  } catch {
+    const saved = localStorage.getItem('trend-theme')
+    applyTheme(saved || 'default')
+  }
 })
 </script>
 

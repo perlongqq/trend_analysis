@@ -206,7 +206,7 @@
                   <tr v-for="(log, idx) in loginLogs" :key="log.id">
                     <td>{{ idx + 1 }}</td>
                     <td>{{ log.username }}</td>
-                    <td>{{ log.login_time }}</td>
+                    <td>{{ fmtLogTime(log.login_time) }}</td>
                     <td>{{ log.ip_address }}</td>
                     <td><span class="status-dot" :class="log.success ? 'green' : 'red'"></span>{{ log.success ? '成功' : '失败' }}</td>
                     <td>{{ log.fail_reason || '-' }}</td>
@@ -301,6 +301,7 @@ import TopBar from '../components/TopBar.vue'
 import { isAdmin as checkAdmin, roleOptions, roleLabel } from '../role.js'
 import { fetchPersonnel, createPersonnel, updatePersonnel, deletePersonnel, fetchDepartments, changePassword, fetchCurrentUser, resetPassword, fetchLoginLogs, fetchUserPreferences, saveUserPreferences, uploadAvatar, fetchAvatar } from '../utils/api.js'
 import { getThemes, getTheme, applyTheme } from '../theme.js'
+import { formatUTCDateTime } from '../utils/useTimezone.js'
 
 const data = ref([])
 const departments = ref([])
@@ -360,6 +361,10 @@ onMounted(async () => {
     await loadLoginLogs()
   }
 })
+
+function fmtLogTime(dateStr) {
+  return formatUTCDateTime(dateStr)
+}
 
 async function loadLoginLogs() {
   try {

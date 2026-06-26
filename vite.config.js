@@ -8,6 +8,9 @@ export default defineConfig({
     outDir: 'dist'
   },
   server: {
+    fs: {
+      deny: ['.git']
+    },
     allowedHosts: ['lab.huobao.xin'],
     host: '0.0.0.0',
     port: 5173,

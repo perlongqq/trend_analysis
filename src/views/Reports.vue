@@ -96,7 +96,7 @@
                 <td>{{ r.drug_name || '-' }}</td>
                 <td>{{ r.batch_number || '-' }}</td>
                 <td>{{ formatSize(r.file_size) }}</td>
-                <td>{{ r.created_at }}</td>
+                <td>{{ fmtReportTime(r.created_at) }}</td>
                 <td>
                   <button class="action-link" @click="viewReport(r)"><i class="fas fa-eye"></i></button>
                   <button v-if="canDelete" class="action-link danger" @click="handleDelete(r)"><i class="fas fa-trash"></i></button>
@@ -130,6 +130,7 @@ import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
 import { fetchReports, uploadReport, deleteReport, fetchDrugs, fetchDrugCategories } from '../utils/api.js'
 import { isAdmin as checkAdmin, canManage as checkCanManage } from '../role.js'
+import { formatUTCDateTime } from '../utils/useTimezone.js'
 
 const isAdmin = computed(() => {
   try {
@@ -236,6 +237,10 @@ onMounted(async () => {
 async function loadReports() {
   const res = await fetchReports()
   if (res.success) list.value = res.data
+}
+
+function fmtReportTime(dateStr) {
+  return formatUTCDateTime(dateStr)
 }
 
 function formatSize(bytes) {
