@@ -3,7 +3,7 @@
 ## 系统简介
 
 药品检验实验室数据趋势分析系统是一个基于 Web 的实验室数据管理平台，支持检验数据录入、趋势分析图表展示、OOS/OOT 预警、检验报告管理等功能。
-
+本系统用cursor生成静态页面后，全程用opencode编写，模型为DeepSeek V4。
 ## 技术栈
 
 |组件|技术|
@@ -47,7 +47,7 @@ ssh root@你的服务器IP
 ```bash
 # ----- CentOS / RHEL / Rocky Linux -----
 # 安装 Node.js 20 LTS
-curl -fsSL https://rpm.nodesource.com/setup\_20.x | bash -
+curl -fsSL https://rpm.nodesource.com/setup_20.x | bash -
 yum install -y nodejs
 
 # 验证安装
@@ -58,7 +58,7 @@ npm -v    # 应显示 10.x.x
 ```bash
 # ----- Ubuntu / Debian -----
 # 安装 Node.js 20 LTS
-curl -fsSL https://deb.nodesource.com/setup\_20.x | bash -
+curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
 apt install -y nodejs
 
 # 验证安装
@@ -84,7 +84,7 @@ systemctl enable mysqld
 grep 'temporary password' /var/log/mysqld.log
 
 # 运行安全配置（会要求修改 root 密码）
-mysql\_secure\_installation
+mysql_secure_installation
 ```
 
 ```bash
@@ -98,7 +98,7 @@ systemctl start mysql
 systemctl enable mysql
 
 # 运行安全配置
-mysql\_secure\_installation
+mysql_secure_installation
 ```
 
 **方式二：使用 Docker 安装 MySQL（可选）**
@@ -112,8 +112,8 @@ systemctl enable docker
 # 启动 MySQL 容器
 docker run -d \\
   --name mysql \\
-  -e MYSQL\_ROOT\_PASSWORD=你的密码 \\
-  -e MYSQL\_DATABASE=lab\_trend \\
+  -e MYSQL_ROOT_PASSWORD=你的密码 \\
+  -e MYSQL_DATABASE=lab_trend \\
   -p 3306:3306 \\
   mysql:8.0
 ```
@@ -129,7 +129,7 @@ mysql -u root -p
 
 ```sql
 -- 创建数据库（如果使用 Docker 方式已自动创建，则跳过）
-CREATE DATABASE IF NOT EXISTS lab\_trend CHARACTER SET utf8mb4 COLLATE utf8mb4\_unicode\_ci;
+CREATE DATABASE IF NOT EXISTS lab_trend CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
 -- 查看已创建的数据库
 SHOW DATABASES;
@@ -145,17 +145,19 @@ EXIT
 mkdir -p /home/web/html
 cd /home/web/html
 
-# 如果项目已通过其他方式上传到服务器，直接解压或复制到 /home/web/html/lab\_trend
+# 如果项目已通过其他方式上传到服务器，直接解压或复制到 /home/web/html/lab_trend
 # 例如使用 scp 上传：
-# scp -r lab\_trend.zip root@你的服务器IP:/home/web/html/
+# scp -r lab_trend.zip root@你的服务器IP:/home/web/html/
 
 # 如果从 git 仓库克隆（请替换为你的仓库地址）：
-# git clone https://github.com/你的仓库/lab\_trend.git
+# git clone https://github.com/你的仓库/lab_trend.git
 
 # 进入项目目录
-cd /home/web/html/lab\_trend
+cd /home/web/html/lab_trend
 ```
 
+# 将start.sh和mysql-ip.sh脚本中的PROJECT_DIR="/home/web/html/trend_analysis"替换为程序所在的目录
+运行mysql-ip.sh可以查看mysql容器的ip地址
 ### 第六步：初始化数据库
 
 系统提供两种初始化方式，任选其一即可。
@@ -178,179 +180,179 @@ mysql -u root -p
 在 MySQL 命令行中依次执行：
 
 ```sql
-USE lab\_trend;
+USE lab_trend;
 
 -- 用户表
 CREATE TABLE IF NOT EXISTS users (
-  id int NOT NULL AUTO\_INCREMENT,
-  username varchar(50) COLLATE utf8mb4\_unicode\_ci NOT NULL,
-  password varchar(255) COLLATE utf8mb4\_unicode\_ci NOT NULL,
-  real\_name varchar(50) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  role varchar(20) COLLATE utf8mb4\_unicode\_ci DEFAULT '普通用户',
-  created\_at timestamp NULL DEFAULT CURRENT\_TIMESTAMP,
+  id int NOT NULL AUTO_INCREMENT,
+  username varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
+  password varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+  real_name varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  role varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT '普通用户',
+  created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY username (username)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4\_unicode\_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 药品（品种）表
 CREATE TABLE IF NOT EXISTS drugs (
-  id int NOT NULL AUTO\_INCREMENT,
-  name varchar(100) COLLATE utf8mb4\_unicode\_ci NOT NULL,
-  category varchar(50) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  type varchar(50) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  approval\_number varchar(50) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  spec varchar(50) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  manufacturer varchar(100) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
+  id int NOT NULL AUTO_INCREMENT,
+  name varchar(100) COLLATE utf8mb4_unicode_ci NOT NULL,
+  category varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  type varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  approval_number varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  spec varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  manufacturer varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   PRIMARY KEY (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4\_unicode\_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 检验项目表
-CREATE TABLE IF NOT EXISTS test\_items (
-  id int NOT NULL AUTO\_INCREMENT,
-  name varchar(50) COLLATE utf8mb4\_unicode\_ci NOT NULL,
-  drug\_id int DEFAULT NULL,
-  unit varchar(20) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  lower\_limit varchar(50) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  upper\_limit varchar(50) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
+CREATE TABLE IF NOT EXISTS test_items (
+  id int NOT NULL AUTO_INCREMENT,
+  name varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
+  drug_id int DEFAULT NULL,
+  unit varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  lower_limit varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  upper_limit varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   PRIMARY KEY (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4\_unicode\_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 检验数据表
-CREATE TABLE IF NOT EXISTS test\_data (
-  id int NOT NULL AUTO\_INCREMENT,
-  drug\_id int DEFAULT NULL,
-  test\_item\_id int DEFAULT NULL,
-  batch\_number varchar(50) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  report\_number varchar(50) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  production\_date date DEFAULT NULL,
-  test\_date date DEFAULT NULL,
-  sampling\_date date DEFAULT NULL,
-  report\_date date DEFAULT NULL,
-  packaging\_spec varchar(100) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  representative\_quantity varchar(50) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  manufacturer varchar(200) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  result text COLLATE utf8mb4\_unicode\_ci,
-  deviation varchar(20) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  tester varchar(50) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  instrument varchar(50) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  status varchar(20) COLLATE utf8mb4\_unicode\_ci DEFAULT 'pending',
+CREATE TABLE IF NOT EXISTS test_data (
+  id int NOT NULL AUTO_INCREMENT,
+  drug_id int DEFAULT NULL,
+  test_item_id int DEFAULT NULL,
+  batch_number varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  report_number varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  production_date date DEFAULT NULL,
+  test_date date DEFAULT NULL,
+  sampling_date date DEFAULT NULL,
+  report_date date DEFAULT NULL,
+  packaging_spec varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  representative_quantity varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  manufacturer varchar(200) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  result text COLLATE utf8mb4_unicode_ci,
+  deviation varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  tester varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  instrument varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  status varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT 'pending',
   oot tinyint(1) DEFAULT 0,
   PRIMARY KEY (id),
-  KEY drug\_id (drug\_id),
-  KEY test\_item\_id (test\_item\_id),
-  CONSTRAINT test\_data\_ibfk\_1 FOREIGN KEY (drug\_id) REFERENCES drugs (id),
-  CONSTRAINT test\_data\_ibfk\_2 FOREIGN KEY (test\_item\_id) REFERENCES test\_items (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4\_unicode\_ci;
+  KEY drug_id (drug_id),
+  KEY test_item_id (test_item_id),
+  CONSTRAINT test_data_ibfk_1 FOREIGN KEY (drug_id) REFERENCES drugs (id),
+  CONSTRAINT test_data_ibfk_2 FOREIGN KEY (test_item_id) REFERENCES test_items (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 人员表
 CREATE TABLE IF NOT EXISTS personnel (
-  id int NOT NULL AUTO\_INCREMENT,
-  name varchar(50) COLLATE utf8mb4\_unicode\_ci NOT NULL,
-  username varchar(50) COLLATE utf8mb4\_unicode\_ci NOT NULL,
-  department varchar(50) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  position varchar(50) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  phone varchar(20) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  email varchar(100) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  role varchar(20) COLLATE utf8mb4\_unicode\_ci DEFAULT '普通用户',
+  id int NOT NULL AUTO_INCREMENT,
+  name varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
+  username varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
+  department varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  position varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  phone varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  email varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  role varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT '普通用户',
   status tinyint DEFAULT '1',
-  preferences TEXT COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  avatar varchar(255) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  entry\_date date DEFAULT NULL,
-  created\_at timestamp NULL DEFAULT CURRENT\_TIMESTAMP,
+  preferences TEXT COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  avatar varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  entry_date date DEFAULT NULL,
+  created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY username (username)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4\_unicode\_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 检验报告表
 CREATE TABLE IF NOT EXISTS reports (
-  id int NOT NULL AUTO\_INCREMENT,
-  drug\_id int DEFAULT NULL,
-  test\_item\_id int DEFAULT NULL,
-  batch\_number varchar(50) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  filename varchar(255) COLLATE utf8mb4\_unicode\_ci NOT NULL,
-  original\_name varchar(255) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  file\_size int DEFAULT '0',
-  created\_at timestamp NULL DEFAULT CURRENT\_TIMESTAMP,
+  id int NOT NULL AUTO_INCREMENT,
+  drug_id int DEFAULT NULL,
+  test_item_id int DEFAULT NULL,
+  batch_number varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  filename varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+  original_name varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  file_size int DEFAULT '0',
+  created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4\_unicode\_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 分类表
 CREATE TABLE IF NOT EXISTS categories (
-  id int NOT NULL AUTO\_INCREMENT,
-  name varchar(50) COLLATE utf8mb4\_unicode\_ci NOT NULL,
-  created\_at timestamp NULL DEFAULT CURRENT\_TIMESTAMP,
+  id int NOT NULL AUTO_INCREMENT,
+  name varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
+  created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY name (name)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4\_unicode\_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 导入记录表
-CREATE TABLE IF NOT EXISTS data\_imports (
-  id int NOT NULL AUTO\_INCREMENT,
-  filename varchar(255) COLLATE utf8mb4\_unicode\_ci NOT NULL,
-  total\_rows int DEFAULT '0',
-  batch\_count int DEFAULT '0',
-  created\_at timestamp NULL DEFAULT CURRENT\_TIMESTAMP,
+CREATE TABLE IF NOT EXISTS data_imports (
+  id int NOT NULL AUTO_INCREMENT,
+  filename varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+  total_rows int DEFAULT '0',
+  batch_count int DEFAULT '0',
+  created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4\_unicode\_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 预警规则表
-CREATE TABLE IF NOT EXISTS alert\_rules (
-  id int NOT NULL AUTO\_INCREMENT,
-  name varchar(100) COLLATE utf8mb4\_unicode\_ci NOT NULL,
-  description text COLLATE utf8mb4\_unicode\_ci,
+CREATE TABLE IF NOT EXISTS alert_rules (
+  id int NOT NULL AUTO_INCREMENT,
+  name varchar(100) COLLATE utf8mb4_unicode_ci NOT NULL,
+  description text COLLATE utf8mb4_unicode_ci,
   enabled tinyint DEFAULT '1',
   PRIMARY KEY (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4\_unicode\_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 预警事件表
-CREATE TABLE IF NOT EXISTS alert\_events (
-  id int NOT NULL AUTO\_INCREMENT,
-  rule\_id int DEFAULT NULL,
-  title varchar(200) COLLATE utf8mb4\_unicode\_ci NOT NULL,
-  description text COLLATE utf8mb4\_unicode\_ci,
-  alert\_type varchar(20) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  status varchar(20) COLLATE utf8mb4\_unicode\_ci DEFAULT 'pending',
+CREATE TABLE IF NOT EXISTS alert_events (
+  id int NOT NULL AUTO_INCREMENT,
+  rule_id int DEFAULT NULL,
+  title varchar(200) COLLATE utf8mb4_unicode_ci NOT NULL,
+  description text COLLATE utf8mb4_unicode_ci,
+  alert_type varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  status varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT 'pending',
   PRIMARY KEY (id),
-  KEY rule\_id (rule\_id),
-  CONSTRAINT alert\_events\_ibfk\_1 FOREIGN KEY (rule\_id) REFERENCES alert\_rules (id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4\_unicode\_ci;
+  KEY rule_id (rule_id),
+  CONSTRAINT alert_events_ibfk_1 FOREIGN KEY (rule_id) REFERENCES alert_rules (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 登录日志表
-CREATE TABLE IF NOT EXISTS login\_logs (
-  id int NOT NULL AUTO\_INCREMENT,
-  username varchar(50) COLLATE utf8mb4\_unicode\_ci NOT NULL,
-  login\_time timestamp DEFAULT CURRENT\_TIMESTAMP,
-  ip\_address varchar(45) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
+CREATE TABLE IF NOT EXISTS login_logs (
+  id int NOT NULL AUTO_INCREMENT,
+  username varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
+  login_time timestamp DEFAULT CURRENT_TIMESTAMP,
+  ip_address varchar(45) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   success tinyint(1) DEFAULT '0',
-  fail\_reason varchar(255) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
+  fail_reason varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   PRIMARY KEY (id),
   KEY username (username)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4\_unicode\_ci;
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 质量标准表
-CREATE TABLE IF NOT EXISTS quality\_standards (
-  id int NOT NULL AUTO\_INCREMENT,
-  drug\_id int NOT NULL,
-  content text COLLATE utf8mb4\_unicode\_ci,
-  updated\_at timestamp NULL DEFAULT CURRENT\_TIMESTAMP ON UPDATE CURRENT\_TIMESTAMP,
+CREATE TABLE IF NOT EXISTS quality_standards (
+  id int NOT NULL AUTO_INCREMENT,
+  drug_id int NOT NULL,
+  content text COLLATE utf8mb4_unicode_ci,
+  updated_at timestamp NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
-  UNIQUE KEY drug\_id (drug\_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4\_unicode\_ci;
+  UNIQUE KEY drug_id (drug_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 质量标准文件表
-CREATE TABLE IF NOT EXISTS quality\_standard\_files (
-  id int NOT NULL AUTO\_INCREMENT,
-  drug\_id int NOT NULL,
-  filename varchar(255) COLLATE utf8mb4\_unicode\_ci NOT NULL,
-  original\_name varchar(255) COLLATE utf8mb4\_unicode\_ci DEFAULT NULL,
-  file\_size int DEFAULT '0',
-  created\_at timestamp NULL DEFAULT CURRENT\_TIMESTAMP,
+CREATE TABLE IF NOT EXISTS quality_standard_files (
+  id int NOT NULL AUTO_INCREMENT,
+  drug_id int NOT NULL,
+  filename varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+  original_name varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  file_size int DEFAULT '0',
+  created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
-  KEY drug\_id (drug\_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4\_unicode\_ci;
+  KEY drug_id (drug_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 插入默认管理员账号（用户名: admin, 密码: admin123）
-INSERT IGNORE INTO users (username, password, real\_name, role) VALUES ('admin', '$2b$10$JQASA/zIM2/JR1k1ETXvGOYtYeoz1nqb8zebFym2R2hVERQDKTHwG', '系统管理员', 'admin');
+INSERT IGNORE INTO users (username, password, real_name, role) VALUES ('admin', '$2b$10$JQASA/zIM2/JR1k1ETXvGOYtYeoz1nqb8zebFym2R2hVERQDKTHwG', '系统管理员', 'admin');
 
 -- 插入默认人员记录
 INSERT IGNORE INTO personnel (name, username, department, position, role, status) VALUES ('系统管理员', 'admin', '管理部', '系统管理员', 'admin', 1);
@@ -359,7 +361,7 @@ INSERT IGNORE INTO personnel (name, username, department, position, role, status
 INSERT IGNORE INTO categories (name) VALUES ('化学药品'), ('中成药'), ('原料'), ('辅料'), ('中药材'), ('中药饮片');
 
 -- 插入默认预警规则
-INSERT IGNORE INTO alert\_rules (name, description, enabled) VALUES
+INSERT IGNORE INTO alert_rules (name, description, enabled) VALUES
 ('含量测定结果超出标准范围', '当含量测定结果超出标准上下限时，自动标记为OOS并通知质量负责人', 1),
 ('连续3批趋势偏离（Westgard规则）', '当同一品种同一项目连续3批数据呈单调上升或下降趋势时触发OOT预警', 1),
 ('RSD超过预设阈值', '当平行样相对标准偏差超过预设阈值时触发预警', 1),
@@ -377,11 +379,11 @@ EXIT
 
 ```bash
 # 安装前端依赖（在项目根目录）
-cd /home/web/html/lab\_trend
+cd /home/web/html/lab_trend
 npm install
 
 # 安装后端依赖
-cd /home/web/html/lab\_trend/server
+cd /home/web/html/lab_trend/server
 npm install
 ```
 
@@ -398,7 +400,7 @@ docker inspect mysql --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}
 
 ```bash
 # 编辑 server/db.config.json 文件
-nano /home/web/html/lab\_trend/server/db.config.json
+nano /home/web/html/lab_trend/server/db.config.json
 ```
 
 修改为：
@@ -408,9 +410,9 @@ nano /home/web/html/lab\_trend/server/db.config.json
   "host": "172.18.0.2",
   "user": "root",
   "password": "你的密码",
-  "database": "lab\_trend",
+  "database": "lab_trend",
   "port": 3306,
-  "charset": "UTF8MB4\_UNICODE\_CI",
+  "charset": "UTF8MB4_UNICODE_CI",
   "waitForConnections": true,
   "connectionLimit": 10
 }
@@ -424,7 +426,7 @@ nano /home/web/html/lab\_trend/server/db.config.json
 
 ```bash
 # 方式一：使用启动脚本（适用于 Docker MySQL）
-cd /home/web/html/lab\_trend
+cd /home/web/html/lab_trend
 bash start.sh
 ```
 
@@ -432,7 +434,7 @@ bash start.sh
 
 ```bash
 # 启动后端 API 服务
-cd /home/web/html/lab\_trend/server
+cd /home/web/html/lab_trend/server
 nohup node server.js > /tmp/api.log 2>\&1 \&
 
 # 等待 2 秒后验证后端是否启动成功
@@ -441,7 +443,7 @@ curl -s http://127.0.0.1:3001/api/stats
 # 如果返回 JSON 数据（如 {"success":true,...}），说明后端启动成功
 
 # 启动前端开发服务器
-cd /home/web/html/lab\_trend
+cd /home/web/html/lab_trend
 nohup npx vite --host 0.0.0.0 --port 5173 > /tmp/vite.log 2>\&1 \&
 
 # 等待 3 秒后验证前端是否启动成功
@@ -473,7 +475,7 @@ curl -s ifconfig.me
 
 ```bash
 # 在项目根目录执行
-cd /home/web/html/lab\_trend
+cd /home/web/html/lab_trend
 npm run build
 ```
 
@@ -495,29 +497,29 @@ nano /etc/nginx/conf.d/trend-analysis.conf
 ```nginx
 server {
     listen 80;
-    server\_name 你的域名或IP;
+    server_name 你的域名或IP;
 
     # 前端静态文件
-    root /home/web/html/lab\_trend/dist;
+    root /home/web/html/lab_trend/dist;
     index index.html;
 
     # 前端路由（支持 Vue Router 的 history 模式）
     location / {
-        try\_files $uri $uri/ /index.html;
+        try_files $uri $uri/ /index.html;
     }
 
     # API 反向代理到后端
     location /api/ {
-        proxy\_pass http://127.0.0.1:3001;
-        proxy\_set\_header Host $host;
-        proxy\_set\_header X-Real-IP $remote\_addr;
-        proxy\_set\_header X-Forwarded-For $proxy\_add\_x\_forwarded\_for;
-        proxy\_set\_header X-Forwarded-Proto $scheme;
+        proxy_pass http://127.0.0.1:3001;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
     }
 
     # 上传文件访问
     location /uploads/ {
-        alias /home/web/html/lab\_trend/uploads/;
+        alias /home/web/html/lab_trend/uploads/;
     }
 }
 ```
@@ -537,7 +539,7 @@ systemctl restart nginx
 npm install -g pm2
 
 # 启动后端
-cd /home/web/html/lab\_trend/server
+cd /home/web/html/lab_trend/server
 pm2 start server.js --name trend-api
 
 # 设置开机自启
@@ -571,11 +573,11 @@ pm2 logs trend-api
 ```bash
 # 重启后端
 fuser -k 3001/tcp 2>/dev/null
-cd /home/web/html/lab\_trend/server \&\& nohup node server.js > /tmp/api.log 2>\&1 \&
+cd /home/web/html/lab_trend/server \&\& nohup node server.js > /tmp/api.log 2>\&1 \&
 
 # 重启前端
 fuser -k 5173/tcp 2>/dev/null
-cd /home/web/html/lab\_trend \&\& nohup npx vite --host 0.0.0.0 --port 5173 > /tmp/vite.log 2>\&1 \&
+cd /home/web/html/lab_trend \&\& nohup npx vite --host 0.0.0.0 --port 5173 > /tmp/vite.log 2>\&1 \&
 
 # PM2 方式
 pm2 restart trend-api
@@ -584,13 +586,13 @@ pm2 restart trend-api
 ### 备份数据库
 
 ```bash
-mysqldump -u root -p lab\_trend > backup\_$(date +%Y%m%d).sql
+mysqldump -u root -p lab_trend > backup_$(date +%Y%m%d).sql
 ```
 
 ### 恢复数据库
 
 ```bash
-mysql -u root -p lab\_trend < backup\_20250101.sql
+mysql -u root -p lab_trend < backup_20250101.sql
 ```
 
 \---
@@ -630,7 +632,7 @@ lsof -i :5173
 
 ### 3\. 数据库连接失败
 
-**错误信息：** `ER\_ACCESS\_DENIED\_ERROR` 或 `connect ECONNREFUSED`
+**错误信息：** `ER_ACCESS_DENIED_ERROR` 或 `connect ECONNREFUSED`
 
 **解决方法：**
 
@@ -659,7 +661,7 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 ## 目录结构说明
 
 ```
-lab\_trend/
+lab_trend/
 ├── index.html              # HTML 入口
 ├── vite.config.js          # Vite 配置
 ├── package.json            # 前端依赖
