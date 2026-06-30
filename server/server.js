@@ -1794,8 +1794,13 @@ app.post('/api/db-test-connection', async (req, res) => {
 
 app.post('/api/init-database', async (req, res) => {
   try {
-    const [[{ userCount }]] = await pool.execute('SELECT COUNT(*) as userCount FROM users')
-    if (userCount > 0) {
+    // 先检查是否已初始化（表不存在则说明未初始化）
+    let initialized = false
+    try {
+      const [[{ cnt }]] = await pool.execute('SELECT COUNT(*) as cnt FROM users')
+      if (cnt > 0) initialized = true
+    } catch {}
+    if (initialized) {
       return res.status(400).json({ success: false, message: '数据库已初始化，不允许重复操作' })
     }
     const sqls = [
