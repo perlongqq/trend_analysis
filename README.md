@@ -394,6 +394,8 @@ npm install
 # 如果 MySQL 直接安装在宿主机上，IP 为 127.0.0.1
 # 如果 MySQL 在 Docker 容器中，使用以下命令获取 IP：
 docker inspect mysql --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}'
+# 或者通过运行mysql-ip脚本查看
+./mysql-ip.sh
 ```
 
 编辑数据库配置文件：
@@ -407,7 +409,7 @@ nano /home/web/html/lab_trend/server/db.config.json
 
 ```javascript
 {
-  "host": "172.18.0.2",
+  "host": "改成mysqlip地址",
   "user": "root",
   "password": "你的密码",
   "database": "lab_trend",
@@ -419,6 +421,40 @@ nano /home/web/html/lab_trend/server/db.config.json
 ```
 
 修改后按 `Ctrl+X`，然后 `Y`，然后 `Enter` 保存退出。
+
+编辑vite.config.js文件：
+
+```bash
+nano vite.config.js
+```
+修改为：
+```javascript
+import { defineConfig } from 'vite'
+import vue from '@vitejs/plugin-vue'
+
+export default defineConfig({
+  plugins: [vue()],
+  root: '.',
+  build: {
+    outDir: 'dist'
+  },
+  server: {
+    fs: {
+      deny: ['.git']
+    },
+    allowedHosts: ['你的域名，如果是Ip访问的话直接删除此行'],
+    host: '0.0.0.0',
+    port: 5173,
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:3001',
+        changeOrigin: true
+      }
+    }
+  }
+})
+```
+
 
 ### 第十步：启动系统
 
