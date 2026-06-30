@@ -9,7 +9,6 @@ const SALT_ROUNDS = 10
 const JWT_SECRET = process.env.JWT_SECRET || 'trend-analysis-jwt-secret-' + Date.now()
 const JWT_EXPIRES_IN = '24h'
 const nowUTC = () => new Date().toISOString().slice(0, 19).replace('T', ' ')
-const nowLocal = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}` }
 
 const app = express()
 const PORT = 3001
@@ -64,15 +63,6 @@ try {
     dbConfig = { ...dbConfig, ...external }
   }
 } catch {}
-// 启动时自动创建数据库（不存在则直接创建）
-const initConn = await mysql.createConnection({
-  host: dbConfig.host, user: dbConfig.user,
-  password: dbConfig.password, port: dbConfig.port,
-  charset: dbConfig.charset, connectTimeout: 5000
-})
-await initConn.execute(`CREATE DATABASE IF NOT EXISTS \`${dbConfig.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
-await initConn.end()
-
 const pool = mysql.createPool(dbConfig)
 
 process.on('unhandledRejection', (err) => {
@@ -158,7 +148,6 @@ app.post('/api/login', async (req, res) => {
         'INSERT INTO login_logs (username, login_time, ip_address, success) VALUES (?, ?, ?, 1)',
         [username, nowUTC(), ip]
       )
-      await pool.execute('UPDATE users SET last_login = ? WHERE id = ?', [nowLocal(), rows[0].id])
       const { password: _, ...data } = rows[0]
       data.defaultPassword = password === '123456'
       data.token = jwt.sign(
@@ -1771,14 +1760,6 @@ app.post('/api/db-test-connection', async (req, res) => {
         pw = existing.password || ''
       } catch {}
     }
-    // 先不指定数据库连接，用于验证凭据并自动创建数据库
-    conn = await mysql.createConnection({
-      host, user, password: pw || '',
-      port: parseInt(port) || 3306, connectTimeout: 5000
-    })
-    await conn.execute(`CREATE DATABASE IF NOT EXISTS \`${database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
-    await conn.end()
-    // 再连接指定数据库验证完整连通性
     conn = await mysql.createConnection({
       host, user, password: pw || '', database,
       port: parseInt(port) || 3306, connectTimeout: 5000
@@ -1794,6 +1775,15 @@ app.post('/api/db-test-connection', async (req, res) => {
 
 app.post('/api/init-database', async (req, res) => {
   try {
+    let userCount = 0
+    try {
+      [[{ userCount }]] = await pool.execute('SELECT COUNT(*) as userCount FROM users')
+    } catch {
+      userCount = 0
+    }
+    if (userCount > 0) {
+      return res.status(400).json({ success: false, message: '数据库已初始化，不允许重复操作' })
+    }
     const sqls = [
       `CREATE TABLE IF NOT EXISTS users (
         id int NOT NULL AUTO_INCREMENT,
@@ -1801,7 +1791,6 @@ app.post('/api/init-database', async (req, res) => {
         password varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
         real_name varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
         role varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT '普通用户',
-        last_login timestamp NULL DEFAULT NULL,
         created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (id),
         UNIQUE KEY username (username)
@@ -1950,14 +1939,12 @@ app.post('/api/init-database', async (req, res) => {
     ]
 
     for (const sql of sqls) {
-      try { await pool.execute(sql) } catch (e) { console.warn('建表警告:', e.message) }
+      await pool.execute(sql)
     }
 
-
     // 插入默认数据
-    let userCount = 0
-    try { const [[{cnt}]] = await pool.execute('SELECT COUNT(*) as cnt FROM users'); userCount = cnt } catch {}
-    if (userCount === 0) {
+    const [[{cnt}]] = await pool.execute('SELECT COUNT(*) as cnt FROM users')
+    if (cnt === 0) {
       const adminHashed = await bcrypt.hash('admin123', SALT_ROUNDS)
       await pool.execute("INSERT INTO users (username, password, real_name, role) VALUES ('admin', ?, '系统管理员', 'admin')", [adminHashed])
       await pool.execute("INSERT INTO personnel (name, username, department, position, role, status) VALUES ('系统管理员', 'admin', '管理部', '系统管理员', 'admin', 1)")
@@ -2177,9 +2164,6 @@ app.get('/api/test-data/export', requireAdmin, async (req, res) => {
 })
 
 async function migrateTestDataColumns() {
-  try {
-    await pool.execute("ALTER TABLE users ADD COLUMN last_login timestamp NULL DEFAULT NULL")
-  } catch (e) { /* columns may already exist or table doesn't exist yet */ }
   try {
     await pool.execute("ALTER TABLE test_data ADD COLUMN sampling_date date DEFAULT NULL")
     await pool.execute("ALTER TABLE test_data ADD COLUMN report_date date DEFAULT NULL")
