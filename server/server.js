@@ -1794,17 +1794,6 @@ app.post('/api/db-test-connection', async (req, res) => {
 
 app.post('/api/init-database', async (req, res) => {
   try {
-    // 通过 information_schema 检查是否已初始化（避免直接查询不存在的表）
-    const [[{ tableCount }]] = await pool.execute(
-      "SELECT COUNT(*) as tableCount FROM information_schema.tables WHERE table_schema = ? AND table_name = 'users'",
-      [dbConfig.database]
-    )
-    if (tableCount > 0) {
-      const [[{ userCount }]] = await pool.execute('SELECT COUNT(*) as userCount FROM users')
-      if (userCount > 0) {
-        return res.status(400).json({ success: false, message: '数据库已初始化，不允许重复操作' })
-      }
-    }
     const sqls = [
       `CREATE TABLE IF NOT EXISTS users (
         id int NOT NULL AUTO_INCREMENT,
