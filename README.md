@@ -123,6 +123,7 @@ docker run -d \\
 ```bash
 # 登录 MySQL（使用安装时设置的 root 密码）
 mysql -u root -p
+docker exec -it mysql mysql -uroot -p -e "USE mysql; GRANT ALL PRIVILEGES ON *.* TO 'root'@'%' WITH GRANT OPTION; FLUSH PRIVILEGES;"
 ```
 
 在 MySQL 命令行中依次执行：

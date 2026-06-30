@@ -269,7 +269,7 @@ app.get('/api/test-data', async (req, res) => {
              COALESCE(ti_drug.lower_limit, ti.lower_limit) as lower_limit,
              COALESCE(ti_drug.upper_limit, ti.upper_limit) as upper_limit,
              td.result, td.status, td.batch_number,
-             td.report_date as test_date, td.deviation, td.tester, td.instrument, td.oot
+             td.report_date as test_date, td.tester, td.oot
       FROM test_data td
       JOIN drugs d ON td.drug_id = d.id
       JOIN test_items ti ON td.test_item_id = ti.id
@@ -385,8 +385,8 @@ app.get('/api/test-data/manage', requireAdmin, async (req, res) => {
     const params = []
     if (drugId) { sql += ' AND td.drug_id = ?'; params.push(drugId) }
     if (testItemId) { sql += ' AND td.test_item_id = ?'; params.push(testItemId) }
-    if (year) { sql += ' AND YEAR(COALESCE(td.report_date, td.test_date)) = ?'; params.push(year) }
-    sql += ' ORDER BY COALESCE(td.report_date, td.test_date) DESC, td.id DESC'
+    if (year) { sql += ' AND YEAR(td.report_date) = ?'; params.push(year) }
+    sql += ' ORDER BY td.report_date DESC, td.id DESC'
 
     const [rows] = await pool.execute(sql, params)
     const fmtDate = (d) => {
