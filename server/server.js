@@ -1834,7 +1834,6 @@ app.post('/api/init-database', async (req, res) => {
         test_item_id int DEFAULT NULL,
         batch_number varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
         report_number varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
-        report_date date DEFAULT NULL,
         sampling_date date DEFAULT NULL,
         report_date date DEFAULT NULL,
         packaging_spec varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
@@ -1951,13 +1950,14 @@ app.post('/api/init-database', async (req, res) => {
     ]
 
     for (const sql of sqls) {
-      await pool.execute(sql)
+      try { await pool.execute(sql) } catch (e) { console.warn('建表警告:', e.message) }
     }
 
 
     // 插入默认数据
-    const [[{cnt}]] = await pool.execute('SELECT COUNT(*) as cnt FROM users')
-    if (cnt === 0) {
+    let userCount = 0
+    try { const [[{cnt}]] = await pool.execute('SELECT COUNT(*) as cnt FROM users'); userCount = cnt } catch {}
+    if (userCount === 0) {
       const adminHashed = await bcrypt.hash('admin123', SALT_ROUNDS)
       await pool.execute("INSERT INTO users (username, password, real_name, role) VALUES ('admin', ?, '系统管理员', 'admin')", [adminHashed])
       await pool.execute("INSERT INTO personnel (name, username, department, position, role, status) VALUES ('系统管理员', 'admin', '管理部', '系统管理员', 'admin', 1)")
