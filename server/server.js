@@ -64,22 +64,16 @@ try {
     dbConfig = { ...dbConfig, ...external }
   }
 } catch {}
-const pool = mysql.createPool(dbConfig)
+// 启动时自动创建数据库（不存在则直接创建）
+const initConn = await mysql.createConnection({
+  host: dbConfig.host, user: dbConfig.user,
+  password: dbConfig.password, port: dbConfig.port,
+  charset: dbConfig.charset, connectTimeout: 5000
+})
+await initConn.execute(`CREATE DATABASE IF NOT EXISTS \`${dbConfig.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+await initConn.end()
 
-// 启动时自动创建数据库（防止首次启动时连接失败）
-;(async () => {
-  try {
-    const c = await mysql.createConnection({
-      host: dbConfig.host, user: dbConfig.user,
-      password: dbConfig.password, port: dbConfig.port,
-      charset: dbConfig.charset, connectTimeout: 5000
-    })
-    await c.execute(`CREATE DATABASE IF NOT EXISTS \`${dbConfig.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
-    await c.end()
-  } catch (e) {
-    console.warn('数据库自动创建失败（可在初始化向导中手动创建）:', e.message)
-  }
-})()
+const pool = mysql.createPool(dbConfig)
 
 process.on('unhandledRejection', (err) => {
   console.error('Unhandled rejection:', err.message)
@@ -1799,18 +1793,7 @@ app.post('/api/db-test-connection', async (req, res) => {
 })
 
 app.post('/api/init-database', async (req, res) => {
-  let tempConn
   try {
-    // 先确保数据库存在
-    tempConn = await mysql.createConnection({
-      host: dbConfig.host, user: dbConfig.user,
-      password: dbConfig.password, port: dbConfig.port,
-      charset: dbConfig.charset, connectTimeout: 5000
-    })
-    await tempConn.execute(`CREATE DATABASE IF NOT EXISTS \`${dbConfig.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
-    await tempConn.end()
-    tempConn = null
-
     const [[{ userCount }]] = await pool.execute('SELECT COUNT(*) as userCount FROM users')
     if (userCount > 0) {
       return res.status(400).json({ success: false, message: '数据库已初始化，不允许重复操作' })
@@ -2002,8 +1985,6 @@ app.post('/api/init-database', async (req, res) => {
     res.json({ success: true, message: '数据库初始化完成' })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
-  } finally {
-    if (tempConn) try { await tempConn.end() } catch {}
   }
 })
 
