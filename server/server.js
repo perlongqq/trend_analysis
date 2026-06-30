@@ -1752,7 +1752,7 @@ app.post('/api/db-config', (req, res) => {
 app.post('/api/db-test-connection', async (req, res) => {
   let conn
   try {
-    const { host, port, user, password, database } = req.body
+    const { host, port, user, password } = req.body
     let pw = password
     if (pw === '******') {
       try {
@@ -1761,10 +1761,11 @@ app.post('/api/db-test-connection', async (req, res) => {
       } catch {}
     }
     conn = await mysql.createConnection({
-      host, user, password: pw || '', database,
+      host, user, password: pw || '',
       port: parseInt(port) || 3306, connectTimeout: 5000
     })
     const [[row]] = await conn.execute('SELECT VERSION() as version')
+    await conn.execute(`CREATE DATABASE IF NOT EXISTS \`${req.body.database || 'lab_trend'}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
     res.json({ success: true, message: `连接成功，MySQL 版本：${row.version}` })
   } catch (error) {
     res.status(500).json({ success: false, message: `连接失败：${error.message}` })
@@ -1774,6 +1775,21 @@ app.post('/api/db-test-connection', async (req, res) => {
 })
 
 app.post('/api/init-database', async (req, res) => {
+  let initConn
+  try {
+    initConn = await mysql.createConnection({
+      host: dbConfig.host,
+      user: dbConfig.user,
+      password: dbConfig.password,
+      port: dbConfig.port,
+      connectTimeout: 5000
+    })
+    await initConn.execute(`CREATE DATABASE IF NOT EXISTS \`${dbConfig.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`)
+  } catch (error) {
+    return res.status(500).json({ success: false, message: `数据库创建失败：${error.message}` })
+  } finally {
+    if (initConn) try { await initConn.end() } catch {}
+  }
   try {
     let userCount = 0
     try {
