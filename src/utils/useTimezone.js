@@ -55,7 +55,6 @@ export function formatUTCDateTime(dateStr) {
     date = new Date(dateStr)
   }
   if (isNaN(date.getTime())) {
-    console.warn('[tz] invalid date:', dateStr)
     return String(dateStr)
   }
 
@@ -68,9 +67,7 @@ export function formatUTCDateTime(dateStr) {
   const h = String(local.getUTCHours()).padStart(2, '0')
   const m = String(local.getUTCMinutes()).padStart(2, '0')
   const s = String(local.getUTCSeconds()).padStart(2, '0')
-  const result = `${Y}-${M}-${D} ${h}:${m}:${s}`
-  console.log('[tz] in:', dateStr, 'tz:', tz, 'offset:', offset, 'out:', result)
-  return result
+  return `${Y}-${M}-${D} ${h}:${m}:${s}`
 }
 
 export function getCurrentTimezone() {
