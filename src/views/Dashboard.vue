@@ -81,7 +81,10 @@
               <tr v-for="row in pagedData" :key="row.id">
                 <td><strong>{{ row.name }}</strong><br><span style="color:#90a4ae;font-size:11px">{{ row.spec }}</span></td>
                 <td>{{ row.testDate || '-' }}</td>
-                <td>{{ row.batch_number || '-' }}</td>
+                <td>
+                  <button v-if="row.batch_number" class="batch-link" :title="`查看批号 ${row.batch_number} 的全部数据`" @click="openBatch(row)">{{ row.batch_number }}</button>
+                  <span v-else>-</span>
+                </td>
                 <td>{{ row.project }}</td>
                 <td>{{ row.range }}</td>
                 <td><strong :style="row.statusText === '不合格' ? 'color:#c62828' : row.statusText === '预警' ? 'color:#ef6c00' : ''">{{ row.result }}</strong></td>
@@ -111,6 +114,14 @@
       </div>
     </div>
   </div>
+
+  <BatchDataModal
+    v-model="batchModal.show"
+    :drug-id="batchModal.drugId"
+    :drug-name="batchModal.drugName"
+    :drug-spec="batchModal.drugSpec"
+    :batch="batchModal.batch"
+  />
 </template>
 
 <script setup>
@@ -118,6 +129,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
+import BatchDataModal from '../components/BatchDataModal.vue'
 import { authFetch } from '../utils/api.js'
 
 const router = useRouter()
@@ -136,6 +148,7 @@ const categories = ref([])
 const drugs = ref([])
 const pageSize = ref(10)
 const currentPage = ref(1)
+const batchModal = ref({ show: false, batch: '', drugId: '', drugName: '', drugSpec: '' })
 
 const filteredItemNames = computed(() => {
   if (!filters.value.drugId) return itemNames.value
@@ -231,6 +244,17 @@ function viewTrend(row) {
   router.push({ path: '/trend-detail', query: { drugId: row.drug_id, project: row.project } })
 }
 
+function openBatch(row) {
+  if (!row.batch_number) return
+  batchModal.value = {
+    show: true,
+    batch: row.batch_number,
+    drugId: row.drug_id,
+    drugName: row.name,
+    drugSpec: row.spec || ''
+  }
+}
+
 function exportExcel() { alert('正在导出数据列表为Excel文件...') }
 </script>
 
@@ -271,6 +295,8 @@ table { width: 100%; border-collapse: collapse; }
 th { background: #f8f9fa; padding: 14px 18px; text-align: left; font-size: 12px; color: #78909c; font-weight: 600; }
 td { padding: 14px 18px; font-size: 13px; border-bottom: 1px solid #f5f5f5; }
 tr:hover { background: #fafafa; }
+.batch-link { background: none; border: none; padding: 0; color: #1565c0; cursor: pointer; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
+.batch-link:hover { color: #0d47a1; }
 .status-badge { padding: 4px 10px; border-radius: 12px; font-size: 11px; font-weight: 600; }
 .status-pass { background: #e8f5e9; color: #2e7d32; }
 .status-warn { background: #fff3e0; color: #ef6c00; }

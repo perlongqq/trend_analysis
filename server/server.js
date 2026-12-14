@@ -2,6 +2,7 @@ import express from 'express'
 import mysql from 'mysql2/promise'
 import cors from 'cors'
 import bcrypt from 'bcrypt'
+import crypto from 'node:crypto'
 import mammoth from 'mammoth'
 import jwt from 'jsonwebtoken'
 
@@ -16,7 +17,7 @@ const PORT = 3001
 app.use(cors())
 app.use(express.json())
 
-const PUBLIC_ROUTES = ['/api/login', '/api/auth/check', '/api/init-database', '/api/db-config', '/api/db-test-connection', '/api/db-init-status']
+const PUBLIC_ROUTES = ['/api/login', '/api/captcha', '/api/auth/check', '/api/init-database', '/api/db-config', '/api/db-test-connection', '/api/db-init-status', '/api/account-requests/register', '/api/account-requests/reset-password']
 
 function authenticate(req, res, next) {
   if (PUBLIC_ROUTES.includes(req.path)) return next()
@@ -38,9 +39,24 @@ function authenticate(req, res, next) {
   }
 }
 
+function isAdminRole(role) {
+  return role === 'admin' || role === '管理员'
+}
+
+function isDataManagerRole(role) {
+  return isAdminRole(role) || role === 'data_admin' || role === '数据管理员'
+}
+
 function requireAdmin(req, res, next) {
-  if (req.user.role !== 'admin') {
+  if (!isAdminRole(req.user.role)) {
     return res.status(403).json({ success: false, message: '仅管理员可执行此操作' })
+  }
+  next()
+}
+
+function requireDataManager(req, res, next) {
+  if (!isDataManagerRole(req.user.role)) {
+    return res.status(403).json({ success: false, message: '仅管理员或数据管理员可执行此操作' })
   }
   next()
 }
@@ -127,15 +143,208 @@ function recordFailedAttempt(ip) {
   }
 }
 
+// 登录图形验证码（服务端生成、一次性、5 分钟有效）
+const CAPTCHA_TTL = 5 * 60 * 1000
+const captchaStore = new Map()
+
+function pruneCaptchas() {
+  const now = Date.now()
+  for (const [id, item] of captchaStore) {
+    if (item.expiresAt <= now) captchaStore.delete(id)
+  }
+  if (captchaStore.size > 5000) {
+    const overflow = captchaStore.size - 5000
+    let removed = 0
+    for (const id of captchaStore.keys()) {
+      captchaStore.delete(id)
+      if (++removed >= overflow) break
+    }
+  }
+}
+
+function hashCaptcha(code) {
+  return crypto.createHash('sha256').update(String(code).toUpperCase()).digest('hex')
+}
+
+// 5x7 点阵字模，用于把验证码绘制成位图，避免字符以文本形式暴露在响应中
+const CAPTCHA_FONT = {
+  A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
+  B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
+  C: ['01110', '10001', '10000', '10000', '10000', '10001', '01110'],
+  D: ['11110', '10001', '10001', '10001', '10001', '10001', '11110'],
+  E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
+  F: ['11111', '10000', '10000', '11110', '10000', '10000', '10000'],
+  G: ['01110', '10001', '10000', '10111', '10001', '10001', '01111'],
+  H: ['10001', '10001', '10001', '11111', '10001', '10001', '10001'],
+  J: ['00111', '00010', '00010', '00010', '00010', '10010', '01100'],
+  K: ['10001', '10010', '10100', '11000', '10100', '10010', '10001'],
+  L: ['10000', '10000', '10000', '10000', '10000', '10000', '11111'],
+  M: ['10001', '11011', '10101', '10101', '10001', '10001', '10001'],
+  N: ['10001', '11001', '10101', '10011', '10001', '10001', '10001'],
+  P: ['11110', '10001', '10001', '11110', '10000', '10000', '10000'],
+  Q: ['01110', '10001', '10001', '10001', '10101', '10010', '01101'],
+  R: ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
+  S: ['01111', '10000', '10000', '01110', '00001', '00001', '11110'],
+  T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
+  U: ['10001', '10001', '10001', '10001', '10001', '10001', '01110'],
+  V: ['10001', '10001', '10001', '10001', '10001', '01010', '00100'],
+  W: ['10001', '10001', '10001', '10101', '10101', '10101', '01010'],
+  X: ['10001', '10001', '01010', '00100', '01010', '10001', '10001'],
+  Y: ['10001', '10001', '01010', '00100', '00100', '00100', '00100'],
+  Z: ['11111', '00001', '00010', '00100', '01000', '10000', '11111'],
+  2: ['01110', '10001', '00001', '00010', '00100', '01000', '11111'],
+  3: ['11110', '00001', '00001', '01110', '00001', '00001', '11110'],
+  4: ['00010', '00110', '01010', '10010', '11111', '00010', '00010'],
+  5: ['11111', '10000', '10000', '11110', '00001', '00001', '11110'],
+  6: ['01110', '10000', '10000', '11110', '10001', '10001', '01110'],
+  7: ['11111', '00001', '00010', '00100', '01000', '01000', '01000'],
+  8: ['01110', '10001', '10001', '01110', '10001', '10001', '01110'],
+  9: ['01110', '10001', '10001', '01111', '00001', '00001', '01110']
+}
+
+function makeCaptchaImage(code) {
+  const rand = (min, max) => crypto.randomInt(min, max + 1)
+  const width = 140, height = 48, scale = 5
+  const bg = [245, 247, 255]
+  const colors = [[26,35,126], [40,53,147], [57,73,171], [0,105,92], [74,20,140], [191,54,12]]
+  const soften = (c) => [
+    Math.round(c[0] * 0.25 + bg[0] * 0.75),
+    Math.round(c[1] * 0.25 + bg[1] * 0.75),
+    Math.round(c[2] * 0.25 + bg[2] * 0.75)
+  ]
+  const buf = Buffer.alloc(width * height * 3)
+  for (let i = 0; i < buf.length; i += 3) { buf[i] = bg[0]; buf[i + 1] = bg[1]; buf[i + 2] = bg[2] }
+
+  const setPixel = (x, y, color) => {
+    x = Math.round(x); y = Math.round(y)
+    if (x < 0 || x >= width || y < 0 || y >= height) return
+    const p = (y * width + x) * 3
+    buf[p] = color[0]; buf[p + 1] = color[1]; buf[p + 2] = color[2]
+  }
+  const drawLine = (x0, y0, x1, y1, color, thickness = 1) => {
+    const dx = Math.abs(x1 - x0), dy = Math.abs(y1 - y0)
+    const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1
+    let err = dx - dy
+    while (true) {
+      for (let ox = 0; ox < thickness; ox++) for (let oy = 0; oy < thickness; oy++) setPixel(x0 + ox, y0 + oy, color)
+      if (x0 === x1 && y0 === y1) break
+      const e2 = 2 * err
+      if (e2 > -dy) { err -= dy; x0 += sx }
+      if (e2 < dx) { err += dx; y0 += sy }
+    }
+  }
+
+  // 干扰线
+  for (let i = 0; i < 3; i++) {
+    const c = colors[rand(0, colors.length - 1)]
+    drawLine(rand(0, 20), rand(0, height - 1), rand(width - 20, width - 1), rand(0, height - 1), soften(c), 1)
+  }
+  // 噪点
+  for (let i = 0; i < 55; i++) {
+    const c = colors[rand(0, colors.length - 1)]
+    setPixel(rand(0, width - 1), rand(0, height - 1), soften(c))
+  }
+
+  // 绘制字符（带轻微旋转和位置抖动）
+  for (let i = 0; i < code.length; i++) {
+    const glyph = CAPTCHA_FONT[code[i]]
+    if (!glyph) continue
+    const color = colors[rand(0, colors.length - 1)]
+    const angle = rand(-12, 12) * Math.PI / 180
+    const cos = Math.cos(angle), sin = Math.sin(angle)
+    const baseX = 4 + i * 33 + rand(-2, 2)
+    const baseY = 7 + rand(-2, 2)
+    const gw = 5 * scale, gh = 7 * scale
+    const cx = baseX + gw / 2, cy = baseY + gh / 2
+    for (let gy = 0; gy < 7; gy++) {
+      for (let gx = 0; gx < 5; gx++) {
+        if (glyph[gy][gx] !== '1') continue
+        for (let py = 0; py < scale; py++) {
+          for (let px = 0; px < scale; px++) {
+            const lx = gx * scale + px + 0.5 - gw / 2
+            const ly = gy * scale + py + 0.5 - gh / 2
+            setPixel(cx + lx * cos - ly * sin, cy + lx * sin + ly * cos, color)
+          }
+        }
+      }
+    }
+  }
+
+  // 输出 24 位 BMP
+  const rowSize = Math.floor((24 * width + 31) / 32) * 4
+  const pixelSize = rowSize * height
+  const fileSize = 54 + pixelSize
+  const bmp = Buffer.alloc(fileSize)
+  bmp.write('BM', 0)
+  bmp.writeUInt32LE(fileSize, 2)
+  bmp.writeUInt32LE(54, 10)
+  bmp.writeUInt32LE(40, 14)
+  bmp.writeInt32LE(width, 18)
+  bmp.writeInt32LE(height, 22)
+  bmp.writeUInt16LE(1, 26)
+  bmp.writeUInt16LE(24, 28)
+  bmp.writeUInt32LE(pixelSize, 34)
+  for (let y = 0; y < height; y++) {
+    const src = (height - 1 - y) * width * 3
+    const dst = 54 + y * rowSize
+    for (let x = 0; x < width; x++) {
+      bmp[dst + x * 3] = buf[src + x * 3 + 2]
+      bmp[dst + x * 3 + 1] = buf[src + x * 3 + 1]
+      bmp[dst + x * 3 + 2] = buf[src + x * 3]
+    }
+  }
+  return 'data:image/bmp;base64,' + bmp.toString('base64')
+}
+
+function verifyCaptcha(id, code) {
+  const entry = captchaStore.get(id)
+  // 一次性使用：无论对错都立即失效，防止重复尝试
+  captchaStore.delete(id)
+  if (!entry || entry.expiresAt <= Date.now()) return { ok: false, message: '验证码已失效，请刷新后重试' }
+  const expected = Buffer.from(entry.hash, 'hex')
+  const actual = Buffer.from(hashCaptcha(code || ''), 'hex')
+  if (expected.length !== actual.length || !crypto.timingSafeEqual(expected, actual)) {
+    return { ok: false, message: '验证码错误，请重新输入' }
+  }
+  return { ok: true }
+}
+
+app.get('/api/captcha', (req, res) => {
+  pruneCaptchas()
+  const charset = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+  let code = ''
+  for (let i = 0; i < 4; i++) code += charset[crypto.randomInt(0, charset.length)]
+  const id = crypto.randomUUID()
+  captchaStore.set(id, { hash: hashCaptcha(code), expiresAt: Date.now() + CAPTCHA_TTL })
+  res.set('Cache-Control', 'no-store')
+  res.json({
+    success: true,
+    data: {
+      id,
+      image: makeCaptchaImage(code),
+      expiresIn: CAPTCHA_TTL / 1000
+    }
+  })
+})
+
 app.post('/api/login', async (req, res) => {
   try {
-    const { username, password } = req.body
+    const { username, password, captchaId, captchaCode } = req.body
     const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip || req.socket.remoteAddress
 
     // 暴力登录防护
     const lockRemaining = checkBruteForce(ip)
     if (lockRemaining !== null) {
       return res.json({ success: false, message: `登录尝试过于频繁，请 ${lockRemaining} 分钟后再试` })
+    }
+
+    // 人工验证码校验
+    if (!captchaId || !captchaCode) {
+      return res.json({ success: false, message: '请输入验证码' })
+    }
+    const captcha = verifyCaptcha(captchaId, captchaCode)
+    if (!captcha.ok) {
+      return res.json({ success: false, message: captcha.message })
     }
 
     const [rows] = await pool.execute(
@@ -155,6 +364,18 @@ app.post('/api/login', async (req, res) => {
         JWT_SECRET,
         { expiresIn: JWT_EXPIRES_IN }
       )
+      // 管理员登录时返回待审批的账号申请数量，用于登录后提醒
+      if (isAdminRole(rows[0].role)) {
+        try {
+          await ensureAccountRequestsTable()
+          const [[{ pendingCount }]] = await pool.execute(
+            "SELECT COUNT(*) AS pendingCount FROM account_requests WHERE status = 'pending'"
+          )
+          data.pendingRequestCount = pendingCount
+        } catch {
+          data.pendingRequestCount = 0
+        }
+      }
       res.json({ success: true, data })
     } else {
       const reason = rows.length === 0 ? '用户不存在' : '密码错误'
@@ -165,6 +386,123 @@ app.post('/api/login', async (req, res) => {
       )
       res.json({ success: false, message: '用户名或密码错误' })
     }
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// === 账号申请（注册 / 忘记密码）===
+// 用户提交申请，管理员在人员管理页面审批；不开放自助注册，避免直接写库。
+const ACCOUNT_REQUEST_ROLES = ['user', 'inspector', 'data_admin']
+const accountRequestThrottle = new Map()
+const ACCOUNT_REQUEST_WINDOW = 10 * 60 * 1000
+const ACCOUNT_REQUEST_LIMIT = 8
+
+function cleanRequestField(value, maxLength) {
+  if (value === undefined || value === null) return ''
+  const s = String(value).trim()
+  return maxLength ? s.slice(0, maxLength) : s
+}
+
+function checkAccountRequestThrottle(key) {
+  const now = Date.now()
+  const record = accountRequestThrottle.get(key)
+  if (!record || now - record.first > ACCOUNT_REQUEST_WINDOW) {
+    accountRequestThrottle.set(key, { count: 1, first: now })
+    return null
+  }
+  if (record.count >= ACCOUNT_REQUEST_LIMIT) {
+    return Math.max(1, Math.ceil((ACCOUNT_REQUEST_WINDOW - (now - record.first)) / 60000))
+  }
+  record.count++
+  return null
+}
+
+function requestClientIp(req) {
+  return req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip || req.socket.remoteAddress || 'unknown'
+}
+
+// 提交注册申请（无需登录）
+app.post('/api/account-requests/register', async (req, res) => {
+  try {
+    if (!(await ensureAccountRequestsTable())) {
+      return res.status(500).json({ success: false, message: '申请数据表初始化失败，请稍后重试' })
+    }
+    const waitMinutes = checkAccountRequestThrottle('register:' + requestClientIp(req))
+    if (waitMinutes !== null) {
+      return res.json({ success: false, message: `提交过于频繁，请 ${waitMinutes} 分钟后再试` })
+    }
+    const body = req.body || {}
+    const username = cleanRequestField(body.username, 50)
+    const realName = cleanRequestField(body.name ?? body.real_name, 50)
+    const department = cleanRequestField(body.department, 50)
+    const position = cleanRequestField(body.position, 50)
+    const phone = cleanRequestField(body.phone, 20)
+    const email = cleanRequestField(body.email, 100)
+    let role = cleanRequestField(body.role, 20) || 'user'
+    if (!ACCOUNT_REQUEST_ROLES.includes(role)) role = 'user'
+    const password = body.password === undefined || body.password === null ? '' : String(body.password)
+    const confirmPassword = body.confirmPassword ?? body.confirm_password
+    const confirm = confirmPassword === undefined || confirmPassword === null ? '' : String(confirmPassword)
+
+    if (!realName) return res.json({ success: false, message: '请填写姓名' })
+    if (!username) return res.json({ success: false, message: '请填写工号/用户名' })
+    if (!/^[A-Za-z0-9_.@-]{2,50}$/.test(username)) {
+      return res.json({ success: false, message: '工号/用户名只能包含字母、数字及 _ . @ -，长度 2-50 位' })
+    }
+    if (password.length < 6) return res.json({ success: false, message: '密码至少需要 6 位' })
+    if (password !== confirm) return res.json({ success: false, message: '两次输入的密码不一致' })
+
+    const [existingUsers] = await pool.execute('SELECT id FROM users WHERE username = ?', [username])
+    if (existingUsers.length) return res.json({ success: false, message: '该工号/用户名已存在，请直接登录' })
+    const [pending] = await pool.execute(
+      "SELECT id FROM account_requests WHERE type = 'register' AND username = ? AND status = 'pending'",
+      [username]
+    )
+    if (pending.length) return res.json({ success: false, message: '该工号已提交注册申请，请等待管理员审批' })
+
+    const passwordHash = await bcrypt.hash(password, SALT_ROUNDS)
+    await pool.execute(
+      `INSERT INTO account_requests
+        (type, username, real_name, department, position, phone, email, role, password_hash, status, created_at)
+       VALUES ('register', ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+      [username, realName, department || null, position || null, phone || null, email || null, role, passwordHash, nowUTC()]
+    )
+    res.json({ success: true, message: '注册申请已提交，管理员审批通过后即可使用该工号和密码登录' })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 提交忘记密码申请（无需登录）
+app.post('/api/account-requests/reset-password', async (req, res) => {
+  try {
+    if (!(await ensureAccountRequestsTable())) {
+      return res.status(500).json({ success: false, message: '申请数据表初始化失败，请稍后重试' })
+    }
+    const waitMinutes = checkAccountRequestThrottle('reset:' + requestClientIp(req))
+    if (waitMinutes !== null) {
+      return res.json({ success: false, message: `提交过于频繁，请 ${waitMinutes} 分钟后再试` })
+    }
+    const username = cleanRequestField(req.body && req.body.username, 50)
+    if (!username) return res.json({ success: false, message: '请输入用户名/工号' })
+
+    const [users] = await pool.execute('SELECT id, real_name FROM users WHERE username = ?', [username])
+    if (!users.length) return res.json({ success: false, message: '该用户名不存在，请核对后重试' })
+
+    const [pending] = await pool.execute(
+      "SELECT id FROM account_requests WHERE type = 'reset_password' AND username = ? AND status = 'pending'",
+      [username]
+    )
+    if (!pending.length) {
+      await pool.execute(
+        `INSERT INTO account_requests
+          (type, username, real_name, role, status, created_at)
+         VALUES ('reset_password', ?, ?, NULL, 'pending', ?)`,
+        [username, users[0].real_name || null, nowUTC()]
+      )
+    }
+    res.json({ success: true, message: '密码重置申请已提交，管理员处理后会重置为默认密码 123456' })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
   }
@@ -190,8 +528,10 @@ app.get('/api/reports/download/:id', async (req, res) => {
     const filePath = path.join(uploadDir, rows[0].filename)
     if (!fs.existsSync(filePath)) return res.status(404).send('文件不存在')
     const originalName = rows[0].original_name || rows[0].filename
+    const ext = path.extname(rows[0].filename || originalName).toLowerCase()
+    const mimeMap = { '.pdf': 'application/pdf', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png' }
     res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(originalName)}`)
-    res.setHeader('Content-Type', 'application/pdf')
+    res.setHeader('Content-Type', mimeMap[ext] || 'application/octet-stream')
     res.sendFile(filePath)
   } catch { res.status(500).send('服务器错误') }
 })
@@ -366,8 +706,8 @@ app.get('/api/test-data', async (req, res) => {
   }
 })
 
-// 数据管理 - 获取检验数据（支持品种和年份筛选）
-app.get('/api/test-data/manage', requireAdmin, async (req, res) => {
+// 数据管理 - 获取检验数据（支持品种和年份筛选，仅浏览；写操作仍由数据管理员控制）
+app.get('/api/test-data/manage', async (req, res) => {
   try {
     const { drugId, testItemId, year } = req.query
     let sql = `
@@ -408,8 +748,156 @@ app.get('/api/test-data/manage', requireAdmin, async (req, res) => {
   }
 })
 
+// 将 test_data 查询结果转换为前端透视表所需格式（批次详情 / 检验台账共用）
+function mapTestDataRow(h) {
+  const fmtDate = (v) => {
+    if (!v) return ''
+    const d = new Date(v)
+    if (isNaN(d.getTime())) return String(v)
+    return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`
+  }
+  const fmtLim = (v, isPct) => {
+    if (v === null || v === undefined || v === '') return ''
+    return isPct ? String(v).replace(/%/g, '') : String(v)
+  }
+
+  const isPct = h.unit === '%'
+  const num = h.result === '未检出' ? 0 : parseFloat(h.result)
+  const rawRaw = isNaN(num) ? null : num
+  const rawValue = isPct && rawRaw !== null ? parseFloat((rawRaw * 100).toFixed(10)) : rawRaw
+  const result = isPct && rawValue !== null ? String(parseFloat(rawValue.toFixed(4))) : (h.result || '')
+
+  const lo = h.lower_limit, hi = h.upper_limit
+  let range = ''
+  if (lo && hi) range = `${fmtLim(lo, isPct)} ~ ${fmtLim(hi, isPct)}` + (isPct ? '%' : '')
+  else if (lo) range = `≥ ${fmtLim(lo, isPct)}` + (isPct ? '%' : '')
+  else if (hi) range = `≤ ${fmtLim(hi, isPct)}` + (isPct ? '%' : '')
+  else range = '应符合规定'
+
+  let statusClass = 'green', statusText = '合格'
+  if (rawValue !== null) {
+    if (hi !== null && hi !== '' && rawValue > parseFloat(hi)) { statusClass = 'red'; statusText = '不合格' }
+    else if (lo !== null && lo !== '' && rawValue < parseFloat(lo)) { statusClass = 'red'; statusText = '不合格' }
+  } else if (h.status === 'fail') { statusClass = 'red'; statusText = '不合格' }
+  else if (h.status === 'warn') { statusClass = 'orange'; statusText = '预警' }
+
+  return {
+    id: h.id,
+    testItemId: h.test_item_id,
+    testItem: h.test_item_name || '-',
+    batch: h.batch_number,
+    reportNumber: h.report_number || '',
+    samplingDate: fmtDate(h.sampling_date),
+    reportDate: fmtDate(h.report_date),
+    result,
+    unit: h.unit || '',
+    range,
+    packagingSpec: h.packaging_spec || '',
+    representativeQuantity: h.representative_quantity || '',
+    manufacturer: h.manufacturer || '',
+    tester: h.tester || '',
+    statusClass,
+    statusText,
+    oot: !!h.oot
+  }
+}
+
+// 按品种+批号获取该批次全部检验项目数据（趋势详情点击批号）
+app.get('/api/test-data/batch', async (req, res) => {
+  try {
+    const { drugId, drugName, batch } = req.query
+    if (!batch) return res.json({ success: false, message: '请提供批号' })
+    if (!drugId && !drugName) return res.json({ success: false, message: '请提供品种ID或名称' })
+
+    let sql = `
+      SELECT td.*, ti.name as test_item_name, ti.unit, ti.lower_limit, ti.upper_limit,
+             d.name as drug_name, d.spec as drug_spec
+      FROM test_data td
+      LEFT JOIN drugs d ON td.drug_id = d.id
+      LEFT JOIN test_items ti ON td.test_item_id = ti.id
+      WHERE td.batch_number = ?
+    `
+    const params = [batch]
+    if (drugId) { sql += ' AND td.drug_id = ?'; params.push(drugId) }
+    else { sql += ' AND d.name = ?'; params.push(drugName) }
+    sql += ' ORDER BY td.test_item_id ASC, td.report_date ASC, td.id ASC'
+    const [rows] = await pool.execute(sql, params)
+
+    const data = rows.map(mapTestDataRow)
+
+    res.json({
+      success: true,
+      data: {
+        drugName: rows.length ? rows[0].drug_name : '',
+        drugSpec: rows.length ? (rows[0].drug_spec || '') : '',
+        batch,
+        count: data.length,
+        rows: data
+      }
+    })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 数据管理 - 检验台账：按品种展示多批次全项目数据（所有登录用户可查看）
+app.get('/api/test-data/ledger', async (req, res) => {
+  try {
+    const { drugId, year } = req.query
+    if (!drugId) return res.json({ success: false, message: '请先选择品种' })
+
+    let sql = `
+      SELECT td.*, ti.name as test_item_name, ti.unit, ti.lower_limit, ti.upper_limit,
+             d.name as drug_name, d.spec as drug_spec
+      FROM test_data td
+      LEFT JOIN drugs d ON td.drug_id = d.id
+      LEFT JOIN test_items ti ON td.test_item_id = ti.id
+      WHERE td.drug_id = ?
+    `
+    const params = [drugId]
+    if (year) { sql += ' AND YEAR(td.report_date) = ?'; params.push(year) }
+    sql += ' ORDER BY td.test_item_id ASC, td.report_date DESC, td.id ASC'
+    const [rows] = await pool.execute(sql, params)
+
+    // 批次的厂检/自检报告附件：与「检验报告管理」共用 reports 表，
+    // 因此无论先上传报告还是先导入数据，都能按 品种 + 批号 + 类型 自动匹配。
+    const [attachments] = await pool.execute(
+      `SELECT id, batch_number, report_type, original_name, file_size, created_at
+       FROM reports
+       WHERE drug_id = ? AND batch_number IS NOT NULL AND batch_number <> ''
+       ORDER BY created_at ASC, id ASC`,
+      [drugId]
+    )
+    const attachmentMap = new Map()
+    for (const a of attachments) {
+      const key = String(a.batch_number).trim()
+      if (!key) continue
+      if (!attachmentMap.has(key)) attachmentMap.set(key, {})
+      attachmentMap.get(key)[a.report_type === 'self' ? 'self' : 'factory'] = a
+    }
+
+    const data = rows.map(r => {
+      const mapped = mapTestDataRow(r)
+      const key = String(mapped.batch || '').trim()
+      return { ...mapped, reports: attachmentMap.get(key) || {} }
+    })
+    res.json({
+      success: true,
+      data: {
+        drugName: rows.length ? rows[0].drug_name : '',
+        drugSpec: rows.length ? (rows[0].drug_spec || '') : '',
+        count: data.length,
+        batchCount: new Set(data.map(r => r.batch)).size,
+        rows: data
+      }
+    })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
 // 新增检验数据
-app.post('/api/test-data', async (req, res) => {
+app.post('/api/test-data', requireDataManager, async (req, res) => {
   try {
     const { drug_id, test_item_id, batch_number, report_number, sampling_date, report_date, packaging_spec, representative_quantity, manufacturer, result, tester } = req.body
     const [r] = await pool.execute(
@@ -422,21 +910,42 @@ app.post('/api/test-data', async (req, res) => {
   }
 })
 
-// 更新检验数据
-app.put('/api/test-data/:id', async (req, res) => {
+// 更新检验数据（仅更新请求中携带的字段，避免字段缺失导致已有数据被清空）
+app.put('/api/test-data/:id', requireDataManager, async (req, res) => {
   try {
-    const { batch_number, report_number, sampling_date, report_date, packaging_spec, representative_quantity, manufacturer, result, tester, instrument, status, oot } = req.body
-    await pool.execute(
-      'UPDATE test_data SET batch_number=?, report_number=?, sampling_date=?, report_date=?, packaging_spec=?, representative_quantity=?, manufacturer=?, result=?, tester=?, instrument=?, status=?, oot=? WHERE id=?',
-      [batch_number, report_number, sampling_date || null, report_date || null, packaging_spec || null, representative_quantity || null, manufacturer || null, result, tester, instrument ?? null, status, oot ?? 0, req.params.id]
-    )
+    const fieldMap = {
+      batch_number: v => v,
+      report_number: v => v || null,
+      sampling_date: v => v || null,
+      report_date: v => v || null,
+      packaging_spec: v => v || null,
+      representative_quantity: v => v || null,
+      manufacturer: v => v || null,
+      result: v => v,
+      tester: v => v,
+      instrument: v => v ?? null,
+      status: v => v,
+      oot: v => v ?? 0
+    }
+    const sets = []
+    const values = []
+    for (const [field, normalize] of Object.entries(fieldMap)) {
+      if (Object.prototype.hasOwnProperty.call(req.body, field)) {
+        sets.push(`${field}=?`)
+        values.push(normalize(req.body[field]))
+      }
+    }
+    if (sets.length) {
+      values.push(req.params.id)
+      await pool.execute(`UPDATE test_data SET ${sets.join(', ')} WHERE id=?`, values)
+    }
     res.json({ success: true })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
   }
 })
 
-app.delete('/api/test-data/:id', requireAdmin, async (req, res) => {
+app.delete('/api/test-data/:id', requireDataManager, async (req, res) => {
   try {
     await pool.execute('DELETE FROM test_data WHERE id = ?', [req.params.id])
     res.json({ success: true })
@@ -876,6 +1385,137 @@ app.put('/api/user/reset-password/:id', requireAdmin, async (req, res) => {
   }
 })
 
+// === 账号申请审批（管理员）===
+
+// 查询申请列表（默认待处理）
+app.get('/api/account-requests', requireAdmin, async (req, res) => {
+  try {
+    if (!(await ensureAccountRequestsTable())) {
+      return res.status(500).json({ success: false, message: '申请数据表初始化失败，请稍后重试' })
+    }
+    const status = cleanRequestField(req.query.status, 20) || 'pending'
+    let sql = `
+      SELECT ar.*, u.real_name AS current_real_name
+      FROM account_requests ar
+      LEFT JOIN users u ON u.username = ar.username
+      WHERE 1 = 1
+    `
+    const params = []
+    if (status !== 'all') { sql += ' AND ar.status = ?'; params.push(status) }
+    sql += ' ORDER BY ar.created_at DESC, ar.id DESC'
+    const [rows] = await pool.execute(sql, params)
+    res.json({ success: true, data: rows })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 查询待处理数量（登录后提醒用）
+app.get('/api/account-requests/pending-count', requireAdmin, async (req, res) => {
+  try {
+    await ensureAccountRequestsTable()
+    const [[{ pendingCount }]] = await pool.execute(
+      "SELECT COUNT(*) AS pendingCount FROM account_requests WHERE status = 'pending'"
+    )
+    res.json({ success: true, data: { pendingCount } })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 通过申请
+app.post('/api/account-requests/:id/approve', requireAdmin, async (req, res) => {
+  let conn
+  try {
+    if (!(await ensureAccountRequestsTable())) {
+      return res.status(500).json({ success: false, message: '申请数据表初始化失败，请稍后重试' })
+    }
+    conn = await pool.getConnection()
+    await conn.beginTransaction()
+    const [rows] = await conn.execute('SELECT * FROM account_requests WHERE id = ? FOR UPDATE', [req.params.id])
+    if (!rows.length) {
+      await conn.rollback()
+      return res.json({ success: false, message: '申请不存在' })
+    }
+    const r = rows[0]
+    if (r.status !== 'pending') {
+      await conn.rollback()
+      return res.json({ success: false, message: '该申请已处理，请刷新列表' })
+    }
+
+    if (r.type === 'register') {
+      const [existingUser] = await conn.execute('SELECT id FROM users WHERE username = ?', [r.username])
+      const [existingPerson] = await conn.execute('SELECT id FROM personnel WHERE username = ?', [r.username])
+      if (existingUser.length || existingPerson.length) {
+        await conn.rollback()
+        return res.json({ success: false, message: '该工号已存在，无法重复录入' })
+      }
+      // 申请角色不允许为管理员；管理员审批时可覆盖为合法角色
+      let role = ACCOUNT_REQUEST_ROLES.includes(r.role) ? r.role : 'user'
+      const overrideRole = cleanRequestField(req.body && req.body.role, 20)
+      if (overrideRole && ['user', 'inspector', 'data_admin', 'admin'].includes(overrideRole)) role = overrideRole
+
+      await conn.execute(
+        'INSERT INTO personnel (name, username, department, position, phone, email, role, status, entry_date, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+        [r.real_name || r.username, r.username, r.department, r.position, r.phone, r.email, role, 1, null, nowUTC()]
+      )
+      const passwordHash = r.password_hash || await bcrypt.hash('123456', SALT_ROUNDS)
+      await conn.execute(
+        'INSERT INTO users (username, password, real_name, role) VALUES (?, ?, ?, ?)',
+        [r.username, passwordHash, r.real_name || r.username, role]
+      )
+      await conn.execute(
+        "UPDATE account_requests SET status = 'approved', handled_at = ?, handled_by = ?, remark = ? WHERE id = ?",
+        [nowUTC(), req.user.username, cleanRequestField(req.body && req.body.remark, 500) || null, r.id]
+      )
+      await conn.commit()
+      return res.json({ success: true, message: `已通过注册申请，人员「${r.real_name || r.username}」已录入` })
+    }
+
+    if (r.type === 'reset_password') {
+      const [users] = await conn.execute('SELECT id FROM users WHERE username = ?', [r.username])
+      if (!users.length) {
+        await conn.rollback()
+        return res.json({ success: false, message: '该用户不存在，无法重置密码' })
+      }
+      const hashed = await bcrypt.hash('123456', SALT_ROUNDS)
+      await conn.execute('UPDATE users SET password = ? WHERE username = ?', [hashed, r.username])
+      await conn.execute(
+        "UPDATE account_requests SET status = 'approved', handled_at = ?, handled_by = ?, remark = ? WHERE id = ?",
+        [nowUTC(), req.user.username, cleanRequestField(req.body && req.body.remark, 500) || null, r.id]
+      )
+      await conn.commit()
+      return res.json({ success: true, message: `已将「${r.username}」的密码重置为默认密码 123456` })
+    }
+
+    await conn.rollback()
+    res.json({ success: false, message: '未知的申请类型' })
+  } catch (error) {
+    if (conn) { try { await conn.rollback() } catch {} }
+    res.status(500).json({ success: false, message: error.message })
+  } finally {
+    if (conn) conn.release()
+  }
+})
+
+// 拒绝申请
+app.post('/api/account-requests/:id/reject', requireAdmin, async (req, res) => {
+  try {
+    if (!(await ensureAccountRequestsTable())) {
+      return res.status(500).json({ success: false, message: '申请数据表初始化失败，请稍后重试' })
+    }
+    const remark = cleanRequestField(req.body && req.body.remark, 500)
+    const [result] = await pool.execute(
+      "UPDATE account_requests SET status = 'rejected', handled_at = ?, handled_by = ?, remark = ? WHERE id = ? AND status = 'pending'",
+      [nowUTC(), req.user.username, remark || null, req.params.id]
+    )
+    if (!result.affectedRows) return res.json({ success: false, message: '申请不存在或已处理' })
+    res.json({ success: true, message: '已拒绝该申请' })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
 // 获取用户偏好设置
 app.get('/api/user/preferences', async (req, res) => {
   try {
@@ -927,9 +1567,15 @@ app.get('/api/drugs', async (req, res) => {
   }
 })
 
-app.post('/api/drugs', requireAdmin, async (req, res) => {
+app.post('/api/drugs', requireDataManager, async (req, res) => {
   try {
     const { name, category, type, approvalNumber, spec, manufacturer } = req.body
+    const specValue = spec ? String(spec).trim() : null
+    const [dup] = await pool.execute(
+      'SELECT id FROM drugs WHERE name = ? AND (NULLIF(TRIM(spec), \'\') <=> ?)',
+      [name, specValue]
+    )
+    if (dup.length) return res.json({ success: false, message: '相同品名和规格的品种已存在' })
     const [result] = await pool.execute(
       'INSERT INTO drugs (name, category, type, approval_number, spec, manufacturer) VALUES (?,?,?,?,?,?)',
       [name, category, type, approvalNumber, spec, manufacturer]
@@ -1023,7 +1669,7 @@ app.get('/api/test-items', async (req, res) => {
   }
 })
 
-app.post('/api/test-items', requireAdmin, async (req, res) => {
+app.post('/api/test-items', requireDataManager, async (req, res) => {
   try {
     const { name, drugId, unit, lowerLimit, upperLimit } = req.body
     const [r] = await pool.execute('INSERT INTO test_items (name, drug_id, unit, lower_limit, upper_limit) VALUES (?,?,?,?,?)',
@@ -1034,7 +1680,7 @@ app.post('/api/test-items', requireAdmin, async (req, res) => {
   }
 })
 
-app.put('/api/test-items/:id', requireAdmin, async (req, res) => {
+app.put('/api/test-items/:id', requireDataManager, async (req, res) => {
   try {
     const { name, drugId, unit, lowerLimit, upperLimit } = req.body
     // 如果编辑的是全局项目(drug_id IS NULL)且指定了品种，则创建一份品种专属副本而非原地修改
@@ -1057,7 +1703,7 @@ app.put('/api/test-items/:id', requireAdmin, async (req, res) => {
   }
 })
 
-app.delete('/api/test-items/:id', requireAdmin, async (req, res) => {
+app.delete('/api/test-items/:id', requireDataManager, async (req, res) => {
   try {
     await pool.execute('DELETE FROM test_data WHERE test_item_id = ?', [req.params.id])
     await pool.execute('DELETE FROM test_items WHERE id = ?', [req.params.id])
@@ -1141,51 +1787,106 @@ app.get('/api/user/avatar', async (req, res) => {
   }
 })
 
-app.post('/api/reports/upload', upload.single('file'), async (req, res) => {
+function cleanupTempUpload(file) {
+  if (!file || !file.filename) return
+  try {
+    const p = path.join(uploadDir, file.filename)
+    if (fs.existsSync(p)) fs.unlinkSync(p)
+  } catch {}
+}
+
+// 统一保存检验报告（厂检 / 自检）到 reports 表。
+// 同一「品种 + 批号 + 类型」只保留一条记录，重复上传即覆盖，确保检验台账与检验报告管理共用同一份数据。
+async function saveInspectionReport({ drugId, batch, reportType, file }) {
+  const type = reportType === 'self' ? 'self' : 'factory'
+  const typeLabel = type === 'self' ? '自检' : '厂检'
+  const [drugRows] = await pool.execute('SELECT name, category FROM drugs WHERE id = ?', [drugId])
+  if (!drugRows.length) {
+    const err = new Error('品种不存在')
+    err.status = 400
+    throw err
+  }
+  const drugName = drugRows[0].name || '未命名品种'
+  const category = drugRows[0].category || '未分类'
+
+  const safeCat = category.replace(/[\\/:*?"<>|]/g, '_')
+  const safeName = drugName.replace(/[\\/:*?"<>|]/g, '_')
+  const rawBatch = String(batch || '').trim()
+  const safeBatch = rawBatch.replace(/[\\/:*?"<>|]/g, '_')
+
+  // 从批号提取年份和月份（前2位年份，中间2位月份）
+  let yearMonthDir = ''
+  if (safeBatch && safeBatch.length >= 4) {
+    const yy = safeBatch.substring(0, 2)
+    const mm = safeBatch.substring(2, 4)
+    const yyyy = parseInt(yy, 10) < 70 ? '20' + yy : '19' + yy
+    yearMonthDir = path.join(yyyy + '年', mm + '月')
+  }
+
+  const relDir = yearMonthDir ? path.join(safeCat, safeName, yearMonthDir) : path.join(safeCat, safeName)
+  const targetDir = path.join(uploadDir, relDir)
+  if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true })
+
+  const ext = path.extname(file.originalname || '').toLowerCase() || '.pdf'
+  // 文件名区分厂检 / 自检，避免同一批次互相覆盖
+  const plainName = safeBatch ? `${safeName}-${safeBatch}-${typeLabel}${ext}` : `${safeName}-${typeLabel}${ext}`
+  const relPath = path.join(relDir, plainName)
+  const targetPath = path.join(uploadDir, relPath)
+
+  const tempPath = path.join(uploadDir, file.filename)
+  if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath)
+  fs.renameSync(tempPath, targetPath)
+
+  const originalName = (() => { try { return Buffer.from(file.originalname, 'latin1').toString('utf8') } catch { return file.originalname } })()
+  const batchValue = rawBatch || null
+
+  if (batchValue) {
+    const [existing] = await pool.execute(
+      'SELECT id, filename FROM reports WHERE drug_id = ? AND batch_number = ? AND report_type = ? ORDER BY id DESC',
+      [drugId, batchValue, type]
+    )
+    if (existing.length) {
+      await pool.execute(
+        'UPDATE reports SET filename = ?, original_name = ?, file_size = ?, created_at = ? WHERE id = ?',
+        [relPath, originalName, file.size, nowUTC(), existing[0].id]
+      )
+      // 清理同一批次的重复记录及其旧文件
+      for (const dup of existing.slice(1)) {
+        if (dup.filename) {
+          const dupPath = path.resolve(uploadDir, dup.filename)
+          if (dupPath !== path.resolve(targetPath)) {
+            try { if (fs.existsSync(dupPath)) fs.unlinkSync(dupPath) } catch {}
+          }
+        }
+        await pool.execute('DELETE FROM reports WHERE id = ?', [dup.id])
+      }
+    } else {
+      await pool.execute(
+        'INSERT INTO reports (drug_id, batch_number, report_type, filename, original_name, file_size, created_at) VALUES (?,?,?,?,?,?,?)',
+        [drugId, batchValue, type, relPath, originalName, file.size, nowUTC()]
+      )
+    }
+  } else {
+    await pool.execute(
+      'INSERT INTO reports (drug_id, batch_number, report_type, filename, original_name, file_size, created_at) VALUES (?,?,?,?,?,?,?)',
+      [drugId, null, type, relPath, originalName, file.size, nowUTC()]
+    )
+  }
+
+  return { filename: relPath, reportType: type }
+}
+
+app.post('/api/reports/upload', requireDataManager, upload.single('file'), async (req, res) => {
   try {
     const { drugId, batch } = req.body
-    if (!drugId) return res.status(400).json({ success: false, message: '请选择品种' })
+    if (!drugId) { cleanupTempUpload(req.file); return res.status(400).json({ success: false, message: '请选择品种' }) }
     if (!req.file) return res.status(400).json({ success: false, message: '请选择PDF文件' })
 
-    const [drugRows] = await pool.execute('SELECT name, category FROM drugs WHERE id = ?', [drugId])
-    if (!drugRows.length) return res.status(400).json({ success: false, message: '品种不存在' })
-    const drugName = drugRows[0].name
-    const category = drugRows[0].category || '未分类'
-
-    const safeCat = category.replace(/[\\/:*?"<>|]/g, '_')
-    const safeName = drugName.replace(/[\\/:*?"<>|]/g, '_')
-    const safeBatch = (batch || '').replace(/[\\/:*?"<>|]/g, '_')
-
-    // 从批号提取年份和月份（前2位年份，中间2位月份）
-    let yearMonthDir = ''
-    if (safeBatch && safeBatch.length >= 4) {
-      const yy = safeBatch.substring(0, 2)
-      const mm = safeBatch.substring(2, 4)
-      const yyyy = parseInt(yy) < 70 ? '20' + yy : '19' + yy
-      yearMonthDir = path.join(yyyy + '年', mm + '月')
-    }
-
-    const relDir = yearMonthDir ? path.join(safeCat, safeName, yearMonthDir) : path.join(safeCat, safeName)
-    const targetDir = path.join(uploadDir, relDir)
-    if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true })
-
-    const ext = path.extname(req.file.originalname) || '.pdf'
-    const plainName = safeBatch ? `${safeName}-${safeBatch}${ext}` : `${safeName}${ext}`
-    const relPath = path.join(relDir, plainName)
-    const targetPath = path.join(uploadDir, relPath)
-
-    const oldPath = path.join(uploadDir, req.file.filename)
-    if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath)
-    fs.renameSync(oldPath, targetPath)
-
-    const originalName = (() => { try { return Buffer.from(req.file.originalname, 'latin1').toString('utf8') } catch { return req.file.originalname } })()
-    await pool.execute(
-      'INSERT INTO reports (drug_id, batch_number, filename, original_name, file_size, created_at) VALUES (?,?,?,?,?,?)',
-      [drugId, batch || null, relPath, originalName, req.file.size, nowUTC()]
-    )
-    res.json({ success: true, filename: relPath })
+    const result = await saveInspectionReport({ drugId, batch, reportType: req.body.reportType, file: req.file })
+    res.json({ success: true, filename: result.filename, report_type: result.reportType })
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message })
+    cleanupTempUpload(req.file)
+    res.status(error.status || 500).json({ success: false, message: error.message })
   }
 })
 
@@ -1219,14 +1920,19 @@ app.get('/api/reports', async (req, res) => {
           r.original_name = decoded
         }
       }
-      return { ...r, display_name: r.batch_number ? `${r.drug_name || ''}-${r.batch_number}.pdf` : r.filename }
+      const typeLabel = (r.report_type || 'factory') === 'self' ? '自检' : '厂检'
+      return {
+        ...r,
+        report_type: r.report_type || 'factory',
+        display_name: r.batch_number ? `${r.drug_name || ''}-${r.batch_number}-${typeLabel}.pdf` : r.filename
+      }
     }) })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
   }
 })
 
-app.delete('/api/reports/:id', requireAdmin, async (req, res) => {
+app.delete('/api/reports/:id', requireDataManager, async (req, res) => {
   try {
     const [rows] = await pool.execute('SELECT filename FROM reports WHERE id = ?', [req.params.id])
     if (rows.length) {
@@ -1240,9 +1946,112 @@ app.delete('/api/reports/:id', requireAdmin, async (req, res) => {
   }
 })
 
-app.put('/api/drugs/:id', requireAdmin, async (req, res) => {
+// === 批次厂检报告 / 自检报告 ===
+// 沿用「检验报告管理」的保存规则：uploads/reports/{分类}/{品种名}/{年}年/{月}月/{品种名}-{批号}-{厂检|自检}.{ext}
+// 批号前 2 位为年份、随后 2 位为月份（与报告管理一致）
+const legacyBatchReportDir = path.join(__dirname, '../uploads/batch-reports')
+
+function sanitizePathSegment(value) {
+  return String(value || '').replace(/[\\/:*?"<>|]/g, '_')
+}
+
+// 兼容早期保存在 uploads/batch-reports 下的文件
+function resolveBatchReportFile(filename) {
+  if (!filename) return ''
+  const inReports = path.resolve(uploadDir, filename)
+  if (fs.existsSync(inReports)) return inReports
+  const legacy = path.resolve(legacyBatchReportDir, filename)
+  if (fs.existsSync(legacy)) return legacy
+  return inReports
+}
+
+const batchReportStorage = multer.diskStorage({
+  destination: (req, file, cb) => cb(null, uploadDir),
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase() || '.pdf'
+    cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`)
+  }
+})
+const batchReportUploadMiddle = multer({
+  storage: batchReportStorage,
+  limits: { fileSize: 20 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    const allowed = ['application/pdf', 'image/jpeg', 'image/png']
+    if (allowed.includes(file.mimetype)) cb(null, true)
+    else cb(new Error('仅支持 PDF、JPG、PNG 格式的文件'))
+  }
+})
+function batchReportUpload(req, res, next) {
+  batchReportUploadMiddle.single('file')(req, res, (err) => {
+    if (err) return res.status(400).json({ success: false, message: err.message })
+    next()
+  })
+}
+function removeUploadedFile(file) {
+  if (!file || !file.path) return
+  try { if (fs.existsSync(file.path)) fs.unlinkSync(file.path) } catch {}
+}
+
+// 上传/替换某批次的厂检报告或自检报告（兼容接口，实际写入 reports 表）
+app.post('/api/batch-reports/upload', requireDataManager, batchReportUpload, async (req, res) => {
+  try {
+    const drugId = Number(req.body.drugId)
+    const batch = cleanRequestField(req.body.batch, 50)
+    const reportType = req.body.reportType === 'self' ? 'self' : 'factory'
+    if (!drugId) { removeUploadedFile(req.file); return res.json({ success: false, message: '请选择品种' }) }
+    if (!batch) { removeUploadedFile(req.file); return res.json({ success: false, message: '缺少批号' }) }
+    if (!req.file) return res.json({ success: false, message: '请选择文件' })
+
+    const result = await saveInspectionReport({ drugId, batch, reportType, file: req.file })
+    res.json({ success: true, message: '上传成功', filename: result.filename })
+  } catch (error) {
+    removeUploadedFile(req.file)
+    res.status(error.status || 500).json({ success: false, message: error.message })
+  }
+})
+
+// 查看/下载报告（兼容接口，读取 reports 表，所有登录用户可访问）
+app.get('/api/batch-reports/:id/file', async (req, res) => {
+  try {
+    const [rows] = await pool.execute('SELECT filename, original_name FROM reports WHERE id = ?', [req.params.id])
+    if (!rows.length) return res.status(404).send('报告不存在')
+    const filePath = resolveBatchReportFile(rows[0].filename)
+    if (!filePath || !fs.existsSync(filePath)) return res.status(404).send('文件不存在')
+    const originalName = rows[0].original_name || rows[0].filename
+    const ext = path.extname(originalName).toLowerCase()
+    const mimeMap = { '.pdf': 'application/pdf', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png' }
+    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(originalName)}`)
+    res.setHeader('Content-Type', mimeMap[ext] || 'application/octet-stream')
+    res.sendFile(filePath)
+  } catch {
+    res.status(500).send('服务器错误')
+  }
+})
+
+// 删除报告（兼容接口，删除 reports 表记录；管理员 / 数据管理员）
+app.delete('/api/batch-reports/:id', requireDataManager, async (req, res) => {
+  try {
+    const [rows] = await pool.execute('SELECT filename FROM reports WHERE id = ?', [req.params.id])
+    if (rows.length) {
+      const filePath = resolveBatchReportFile(rows[0].filename)
+      if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath)
+      await pool.execute('DELETE FROM reports WHERE id = ?', [req.params.id])
+    }
+    res.json({ success: true })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.put('/api/drugs/:id', requireDataManager, async (req, res) => {
   try {
     const { name, category, type, approvalNumber, spec, manufacturer } = req.body
+    const specValue = spec ? String(spec).trim() : null
+    const [dup] = await pool.execute(
+      'SELECT id FROM drugs WHERE name = ? AND (NULLIF(TRIM(spec), \'\') <=> ?) AND id <> ?',
+      [name, specValue, req.params.id]
+    )
+    if (dup.length) return res.json({ success: false, message: '相同品名和规格的品种已存在' })
     await pool.execute(
       'UPDATE drugs SET name=?, category=?, type=?, approval_number=?, spec=?, manufacturer=? WHERE id=?',
       [name, category, type, approvalNumber, spec, manufacturer, req.params.id]
@@ -1253,7 +2062,7 @@ app.put('/api/drugs/:id', requireAdmin, async (req, res) => {
   }
 })
 
-app.delete('/api/drugs/:id', requireAdmin, async (req, res) => {
+app.delete('/api/drugs/:id', requireDataManager, async (req, res) => {
   try {
     const conn = await pool.getConnection()
     try {
@@ -1278,7 +2087,7 @@ app.get('/api/drug-categories', async (req, res) => {
 
 // Categories CRUD
 
-app.post('/api/drug-categories', requireAdmin, async (req, res) => {
+app.post('/api/drug-categories', requireDataManager, async (req, res) => {
   try {
     const { name } = req.body
     if (!name || !name.trim()) return res.json({ success: false, message: '分类名称不能为空' })
@@ -1289,7 +2098,7 @@ app.post('/api/drug-categories', requireAdmin, async (req, res) => {
   }
 })
 
-app.put('/api/drug-categories/:id', requireAdmin, async (req, res) => {
+app.put('/api/drug-categories/:id', requireDataManager, async (req, res) => {
   try {
     const { name } = req.body
     if (!name || !name.trim()) return res.json({ success: false, message: '分类名称不能为空' })
@@ -1306,7 +2115,7 @@ app.put('/api/drug-categories/:id', requireAdmin, async (req, res) => {
   }
 })
 
-app.delete('/api/drug-categories/:id', requireAdmin, async (req, res) => {
+app.delete('/api/drug-categories/:id', requireDataManager, async (req, res) => {
   try {
     const [oldCat] = await pool.execute('SELECT name FROM categories WHERE id = ?', [req.params.id])
     await pool.execute('DELETE FROM categories WHERE id = ?', [req.params.id])
@@ -1333,7 +2142,7 @@ app.get('/api/drug-names', async (req, res) => {
 
 const dataUpload = multer({ dest: path.join(__dirname, '../uploads/data') })
 
-app.get('/api/drugs/export', requireAdmin, async (req, res) => {
+app.get('/api/drugs/export', requireDataManager, async (req, res) => {
   try {
     const [rows] = await pool.execute('SELECT * FROM drugs ORDER BY id ASC')
     const header = ['品种名称', '分类', '类型', '批准文号', '规格', '上市许可持有人']
@@ -1352,7 +2161,7 @@ app.get('/api/drugs/export', requireAdmin, async (req, res) => {
   }
 })
 
-app.post('/api/drugs/import', requireAdmin, dataUpload.single('file'), async (req, res) => {
+app.post('/api/drugs/import', requireDataManager, dataUpload.single('file'), async (req, res) => {
   try {
     const wb = XLSX.readFile(req.file.path)
     const ws = wb.Sheets[wb.SheetNames[0]]
@@ -1430,15 +2239,63 @@ function parseRange(str) {
   return {}
 }
 
-app.post('/api/data/import', requireAdmin, dataUpload.single('file'), async (req, res) => {
+// 数据导入进度（内存记录，前端轮询获取真实处理进度）
+const taskProgress = new Map()
+const TASK_PROGRESS_TTL = 10 * 60 * 1000
+
+function pruneTaskProgress() {
+  const now = Date.now()
+  for (const [id, p] of taskProgress) {
+    if (now - (p.updatedAt || 0) > TASK_PROGRESS_TTL) taskProgress.delete(id)
+  }
+  if (taskProgress.size > 500) {
+    let remove = taskProgress.size - 500
+    for (const id of taskProgress.keys()) {
+      taskProgress.delete(id)
+      if (--remove <= 0) break
+    }
+  }
+}
+
+function setTaskProgress(id, patch) {
+  if (!id) return
+  const prev = taskProgress.get(id) || {}
+  taskProgress.set(id, { ...prev, ...patch, updatedAt: Date.now() })
+}
+
+app.get('/api/data/import-progress/:id', requireDataManager, (req, res) => {
+  pruneTaskProgress()
+  const p = taskProgress.get(req.params.id)
+  if (!p) return res.json({ success: false, message: '进度不存在或已过期' })
+  res.json({ success: true, data: p })
+})
+
+app.get('/api/test-data/validate-progress/:id', requireDataManager, (req, res) => {
+  pruneTaskProgress()
+  const p = taskProgress.get(req.params.id)
+  if (!p) return res.json({ success: false, message: '进度不存在或已过期' })
+  res.json({ success: true, data: p })
+})
+
+app.post('/api/data/import', requireDataManager, dataUpload.single('file'), async (req, res) => {
+  let importId = null
   try {
+    importId = req.body.importId ? String(req.body.importId).slice(0, 100) : null
+    pruneTaskProgress()
+    setTaskProgress(importId, { phase: 'processing', percent: 0, processed: 0, total: 0, imported: 0, skipped: 0 })
     const wb = XLSX.readFile(req.file.path)
     const ws = wb.Sheets[wb.SheetNames[0]]
     const rows = XLSX.utils.sheet_to_json(ws, { header: 1 })
-    if (rows.length < 3) return res.json({ success: false, message: '文件数据不足，需要至少3行（表头行、标准范围行、数据行）' })
+    if (rows.length < 3) {
+      setTaskProgress(importId, { phase: 'error', message: '文件数据不足，需要至少3行（表头行、标准范围行、数据行）' })
+      return res.json({ success: false, message: '文件数据不足，需要至少3行（表头行、标准范围行、数据行）' })
+    }
     const headers = rows[0]
     const itemNames = headers.slice(7).filter(h => h)
-    if (!itemNames.length) return res.json({ success: false, message: '未找到检验项目列' })
+    if (!itemNames.length) {
+      setTaskProgress(importId, { phase: 'error', message: '未找到检验项目列' })
+      return res.json({ success: false, message: '未找到检验项目列' })
+    }
     const rangeRow = rows[1] || []
     const rangeMap = {}
     for (let j = 0; j < itemNames.length; j++) {
@@ -1448,6 +2305,10 @@ app.post('/api/data/import', requireAdmin, dataUpload.single('file'), async (req
         if (Object.keys(parsed).length) rangeMap[itemNames[j]] = parsed
       }
     }
+    const dataRowCount = rows.slice(2).filter(r => r && r[0]).length
+    const totalCells = Math.max(1, dataRowCount * itemNames.length)
+    let processed = 0
+    setTaskProgress(importId, { total: totalCells, percent: 0 })
     let importCount = 0
     let skippedCount = 0
     const errors = []
@@ -1505,6 +2366,14 @@ app.post('/api/data/import', requireAdmin, dataUpload.single('file'), async (req
         const representativeQuantity = row[5] ? String(row[5]).trim() : null
         const manufacturer = row[6] ? String(row[6]).trim() : null
         for (let j = 0; j < itemNames.length; j++) {
+          processed++
+          setTaskProgress(importId, {
+            processed,
+            total: totalCells,
+            percent: Math.min(99, Math.round((processed / totalCells) * 100)),
+            imported: importCount,
+            skipped: skippedCount
+          })
           const result = row[j + 7]
           if (result === undefined || result === null || result === '') continue
           try {
@@ -1520,7 +2389,7 @@ app.post('/api/data/import', requireAdmin, dataUpload.single('file'), async (req
             } else {
               resultStr = String(result).trim()
               const pctMatch = resultStr.match(/^(-?[\d.]+)\s*%$/)
-              if (pctMatch) resultStr = String(parseFloat(pctMatch[1]) / 100)
+              if (pctMatch) resultStr = String(parseFloat((parseFloat(pctMatch[1]) / 100).toFixed(10)))
             }
             await conn.execute(
               'INSERT INTO test_data (drug_id, test_item_id, batch_number, report_number, sampling_date, report_date, packaging_spec, representative_quantity, manufacturer, result, tester, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \'pass\')',
@@ -1534,12 +2403,27 @@ app.post('/api/data/import', requireAdmin, dataUpload.single('file'), async (req
       }
       const fileName = (() => { try { return Buffer.from(req.file.originalname, 'latin1').toString('utf8') } catch { return req.file.originalname } })()
       await conn.execute('INSERT INTO data_imports (filename, total_rows, batch_count, created_at) VALUES (?,?,?,?)', [fileName, importCount, rows.length - 2, nowUTC()])
-      let msg = `成功导入 ${importCount} 条数据（${rows.length - 2} 批次）`
-      if (skippedCount) msg += `，跳过 ${skippedCount} 条已存在数据`
+      let msg
+      if (importCount === 0 && skippedCount > 0) {
+        msg = `本次没有新增数据（${rows.length - 2} 批次）：该品种下这 ${skippedCount} 条数据已存在`
+      } else {
+        msg = `成功导入 ${importCount} 条数据（${rows.length - 2} 批次）`
+        if (skippedCount) msg += `，跳过 ${skippedCount} 条已存在数据`
+      }
       if (errors.length) msg += `，${errors.length} 条失败`
+      setTaskProgress(importId, {
+        phase: 'done',
+        percent: 100,
+        processed: totalCells,
+        total: totalCells,
+        imported: importCount,
+        skipped: skippedCount,
+        message: msg
+      })
       res.json({ success: true, message: msg, errors })
     } finally { conn.release(); try { fs.unlinkSync(req.file.path) } catch {} }
   } catch (error) {
+    setTaskProgress(importId, { phase: 'error', message: error.message })
     res.status(500).json({ success: false, message: error.message })
   }
 })
@@ -1584,7 +2468,7 @@ app.get('/api/quality-standard/:drugId', async (req, res) => {
   }
 })
 
-app.put('/api/quality-standard/:drugId', requireAdmin, async (req, res) => {
+app.put('/api/quality-standard/:drugId', requireDataManager, async (req, res) => {
   try {
     const drugId = req.params.drugId
     const { content } = req.body
@@ -1598,7 +2482,7 @@ app.put('/api/quality-standard/:drugId', requireAdmin, async (req, res) => {
   }
 })
 
-app.post('/api/quality-standard/:drugId/upload', requireAdmin, (req, res, next) => {
+app.post('/api/quality-standard/:drugId/upload', requireDataManager, (req, res, next) => {
   tsUpload.single('file')(req, res, (err) => {
     if (err) return res.status(400).json({ success: false, message: err.message || '文件上传失败' })
     next()
@@ -1633,7 +2517,7 @@ app.get('/api/quality-standard/:drugId/preview/:fileId', async (req, res) => {
   }
 })
 
-app.delete('/api/quality-standard/files/:fileId', requireAdmin, async (req, res) => {
+app.delete('/api/quality-standard/files/:fileId', requireDataManager, async (req, res) => {
   try {
     const [rows] = await pool.execute('SELECT filename FROM quality_standard_files WHERE id = ?', [req.params.fileId])
     if (rows.length) {
@@ -1878,11 +2762,28 @@ app.post('/api/init-database', async (req, res) => {
         drug_id int DEFAULT NULL,
         test_item_id int DEFAULT NULL,
         batch_number varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        report_type varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'factory',
         filename varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
         original_name varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
         file_size int DEFAULT '0',
         created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS batch_reports (
+        id int NOT NULL AUTO_INCREMENT,
+        drug_id int NOT NULL,
+        batch_number varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
+        report_type varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL,
+        filename varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+        original_name varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        file_size int DEFAULT '0',
+        uploaded_by varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at timestamp NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (id),
+        UNIQUE KEY uniq_drug_batch_type (drug_id, batch_number, report_type),
+        KEY drug_id (drug_id)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 
       `CREATE TABLE IF NOT EXISTS categories (
@@ -1951,6 +2852,27 @@ app.post('/api/init-database', async (req, res) => {
         created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (id),
         KEY drug_id (drug_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+
+      `CREATE TABLE IF NOT EXISTS account_requests (
+        id int NOT NULL AUTO_INCREMENT,
+        type varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL,
+        username varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
+        real_name varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        department varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        position varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        phone varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        email varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        role varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        password_hash varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        status varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT 'pending',
+        remark text COLLATE utf8mb4_unicode_ci,
+        created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+        handled_at datetime DEFAULT NULL,
+        handled_by varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        PRIMARY KEY (id),
+        KEY status (status),
+        KEY username (username)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
     ]
 
@@ -1987,8 +2909,11 @@ app.post('/api/init-database', async (req, res) => {
   }
 })
 
-app.post('/api/test-data/validate', requireAdmin, async (req, res) => {
+app.post('/api/test-data/validate', requireDataManager, async (req, res) => {
+  const validationId = req.body && req.body.validationId ? String(req.body.validationId).slice(0, 100) : null
   try {
+    pruneTaskProgress()
+    setTaskProgress(validationId, { phase: 'validating', percent: 0, processed: 0, total: 0 })
     const { drugId, testItemId, year } = req.body || {}
     let sql = `
       SELECT td.id, td.drug_id, td.test_item_id, td.result,
@@ -2005,10 +2930,18 @@ app.post('/api/test-data/validate', requireAdmin, async (req, res) => {
     if (testItemId) { sql += ' AND td.test_item_id = ?'; params.push(testItemId) }
     if (year) { sql += ' AND YEAR(td.report_date) = ?'; params.push(year) }
     const [rows] = await pool.execute(sql, params)
+    const totalRows = Math.max(1, rows.length)
+    let processedRows = 0
+    setTaskProgress(validationId, { total: totalRows, processed: 0, percent: 0 })
 
     // 1. 规格限校验（status：合格/不合格）
     let passCount = 0, failCount = 0
     for (const row of rows) {
+      processedRows++
+      setTaskProgress(validationId, {
+        processed: processedRows,
+        percent: Math.min(85, Math.round((processedRows / totalRows) * 85))
+      })
       const rawVal = parseFloat(row.result)
       if (isNaN(rawVal)) continue
       const val = row.unit === '%' ? parseFloat((rawVal * 100).toFixed(10)) : rawVal
@@ -2031,7 +2964,14 @@ app.post('/api/test-data/validate', requireAdmin, async (req, res) => {
       groups[key].push(row)
     }
     let ootCount = 0
-    for (const key of Object.keys(groups)) {
+    const groupKeys = Object.keys(groups)
+    const totalGroups = Math.max(1, groupKeys.length)
+    let processedGroups = 0
+    for (const key of groupKeys) {
+      processedGroups++
+      setTaskProgress(validationId, {
+        percent: Math.min(99, 85 + Math.round((processedGroups / totalGroups) * 14))
+      })
       const group = groups[key]
       const hasUpper = group[0].upper_limit !== '' && group[0].upper_limit !== null
       const hasLower = group[0].lower_limit !== '' && group[0].lower_limit !== null
@@ -2064,16 +3004,19 @@ app.post('/api/test-data/validate', requireAdmin, async (req, res) => {
       }
     }
 
-    res.json({ success: true, message: `校验完成：合格 ${passCount} 条，不合格 ${failCount} 条，OOT ${ootCount} 条` })
+    const message = `校验完成：合格 ${passCount} 条，不合格 ${failCount} 条，OOT ${ootCount} 条`
+    setTaskProgress(validationId, { phase: 'done', percent: 100, processed: totalRows, total: totalRows, message })
+    res.json({ success: true, message })
   } catch (error) {
+    setTaskProgress(validationId, { phase: 'error', message: error.message })
     res.status(500).json({ success: false, message: error.message })
   }
 })
 
 // 按品种导出 Excel
-app.get('/api/test-data/export', requireAdmin, async (req, res) => {
+app.get('/api/test-data/export', requireDataManager, async (req, res) => {
   try {
-    const { drugId } = req.query
+    const { drugId, year } = req.query
     if (!drugId) return res.status(400).json({ success: false, message: '请选择品种' })
 
     const [drugRows] = await pool.execute('SELECT * FROM drugs WHERE id = ?', [drugId])
@@ -2082,7 +3025,7 @@ app.get('/api/test-data/export', requireAdmin, async (req, res) => {
 
     const [items] = await pool.execute('SELECT * FROM test_items WHERE drug_id = ? OR drug_id IS NULL ORDER BY id ASC', [drugId])
 
-    const [dataRows] = await pool.execute(`
+    let dataSql = `
       SELECT td.batch_number, td.report_number,
              td.sampling_date, td.report_date,
              td.packaging_spec, td.representative_quantity, td.manufacturer,
@@ -2091,8 +3034,12 @@ app.get('/api/test-data/export', requireAdmin, async (req, res) => {
       FROM test_data td
       JOIN test_items ti ON td.test_item_id = ti.id
       WHERE td.drug_id = ?
-      ORDER BY td.report_date DESC, td.batch_number ASC, ti.id ASC
-    `, [drugId])
+    `
+    const dataParams = [drugId]
+    if (year) { dataSql += ' AND YEAR(td.report_date) = ?'; dataParams.push(year) }
+    // 按报告日期正序导出
+    dataSql += ' ORDER BY td.report_date ASC, td.batch_number ASC, ti.id ASC'
+    const [dataRows] = await pool.execute(dataSql, dataParams)
 
     const itemNames = items.map(i => i.name)
     const batchMap = new Map()
@@ -2179,6 +3126,83 @@ app.get('/api/test-data/export', requireAdmin, async (req, res) => {
   }
 })
 
+let accountRequestsTableReady = false
+let accountRequestsTablePromise = null
+
+async function ensureAccountRequestsTable() {
+  if (accountRequestsTableReady) return true
+  if (accountRequestsTablePromise) return accountRequestsTablePromise
+  accountRequestsTablePromise = (async () => {
+    try {
+      await pool.execute(`CREATE TABLE IF NOT EXISTS account_requests (
+        id int NOT NULL AUTO_INCREMENT,
+        type varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL,
+        username varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
+        real_name varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        department varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        position varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        phone varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        email varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        role varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        password_hash varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        status varchar(20) COLLATE utf8mb4_unicode_ci DEFAULT 'pending',
+        remark text COLLATE utf8mb4_unicode_ci,
+        created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+        handled_at datetime DEFAULT NULL,
+        handled_by varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        PRIMARY KEY (id),
+        KEY status (status),
+        KEY username (username)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`)
+      accountRequestsTableReady = true
+      return true
+    } catch (e) {
+      console.error('Failed to ensure account_requests table:', e.message)
+      return false
+    } finally {
+      accountRequestsTablePromise = null
+    }
+  })()
+  return accountRequestsTablePromise
+}
+ensureAccountRequestsTable()
+
+let batchReportsTableReady = false
+let batchReportsTablePromise = null
+
+async function ensureBatchReportsTable() {
+  if (batchReportsTableReady) return true
+  if (batchReportsTablePromise) return batchReportsTablePromise
+  batchReportsTablePromise = (async () => {
+    try {
+      await pool.execute(`CREATE TABLE IF NOT EXISTS batch_reports (
+        id int NOT NULL AUTO_INCREMENT,
+        drug_id int NOT NULL,
+        batch_number varchar(50) COLLATE utf8mb4_unicode_ci NOT NULL,
+        report_type varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL,
+        filename varchar(255) COLLATE utf8mb4_unicode_ci NOT NULL,
+        original_name varchar(255) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        file_size int DEFAULT '0',
+        uploaded_by varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        created_at timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at timestamp NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (id),
+        UNIQUE KEY uniq_drug_batch_type (drug_id, batch_number, report_type),
+        KEY drug_id (drug_id)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`)
+      batchReportsTableReady = true
+      return true
+    } catch (e) {
+      console.error('Failed to ensure batch_reports table:', e.message)
+      return false
+    } finally {
+      batchReportsTablePromise = null
+    }
+  })()
+  return batchReportsTablePromise
+}
+ensureBatchReportsTable()
+
 async function migrateTestDataColumns() {
   try {
     await pool.execute("ALTER TABLE test_data ADD COLUMN sampling_date date DEFAULT NULL")
@@ -2190,6 +3214,14 @@ async function migrateTestDataColumns() {
   } catch (e) { /* columns may already exist or table doesn't exist yet */ }
 }
 migrateTestDataColumns()
+
+async function migrateReportsColumns() {
+  try {
+    await pool.execute("ALTER TABLE reports ADD COLUMN report_type varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'factory'")
+    console.log('Migrated reports table: added report_type')
+  } catch (e) { /* column may already exist or table not created yet */ }
+}
+migrateReportsColumns()
 
 async function fixGarbledFilenames() {
   try {
@@ -2211,7 +3243,7 @@ app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`)
 })
 
-app.get('/api/data/imports', requireAdmin, async (req, res) => {
+app.get('/api/data/imports', requireDataManager, async (req, res) => {
   try {
     const [rows] = await pool.execute('SELECT * FROM data_imports ORDER BY created_at DESC')
     res.json({ success: true, data: rows })
@@ -2220,7 +3252,7 @@ app.get('/api/data/imports', requireAdmin, async (req, res) => {
   }
 })
 
-app.delete('/api/data/imports', requireAdmin, async (req, res) => {
+app.delete('/api/data/imports', requireDataManager, async (req, res) => {
   try {
     const [result] = await pool.execute('DELETE FROM data_imports')
     res.json({ success: true, message: `已清除 ${result.affectedRows} 条导入记录` })

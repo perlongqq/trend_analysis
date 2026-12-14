@@ -758,7 +758,8 @@ lab_trend/
 ### 认证与系统
 |方法|路径|说明|
 |-|-|-|
-|POST|/api/login|用户登录|
+|GET|/api/captcha|获取登录图形验证码（一次性，5 分钟有效）|
+|POST|/api/login|用户登录（需携带 captchaId 与 captchaCode）|
 |GET|/api/auth/check|验证登录状态|
 |GET|/api/db-init-status|查询数据库初始化状态|
 |GET|/api/db-config|获取数据库连接配置|
@@ -772,11 +773,13 @@ lab_trend/
 |GET|/api/stats|首页统计概览|
 |GET|/api/test-data|趋势分析数据列表|
 |GET|/api/test-data/manage|数据管理列表（支持品种、项目、年份筛选）|
+|GET|/api/test-data/batch|按品种+批号获取该批次全部检验项目数据|
+|GET|/api/test-data/ledger|按品种获取检验台账（多批次全项目，支持年份筛选）|
 |POST|/api/test-data|新增检验数据|
 |PUT|/api/test-data/:id|修改检验数据|
 |DELETE|/api/test-data/:id|删除检验数据|
 |POST|/api/test-data/validate|批量校验数据状态（合格/不合格/OOT）|
-|GET|/api/test-data/export|按品种导出 Excel|
+|GET|/api/test-data/export|按品种导出 Excel（支持年份筛选，按报告日期正序）|
 |GET|/api/analysis|趋势分析详情（含统计、控制限）|
 |GET|/api/trend/:drugId/:testItemId|最近 20 批趋势数据|
 

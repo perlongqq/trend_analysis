@@ -107,7 +107,9 @@
             <thead><tr><th>序号</th><th>批号</th><th>报告日期</th><th>检验结果</th><th>标准范围</th><th>偏差</th><th>数据上传者</th><th>状态</th><th>OOT</th></tr></thead>
             <tbody>
               <tr v-for="(row, idx) in historyData" :key="row.id">
-                <td>{{ idx + 1 }}</td><td>{{ row.batch }}</td><td>{{ row.testDate }}</td>
+                <td>{{ idx + 1 }}</td>
+                <td><button class="batch-link" :title="`查看批号 ${row.batch} 的全部数据`" @click="openBatch(row.batch)">{{ row.batch }}</button></td>
+                <td>{{ row.testDate }}</td>
                 <td><strong :style="row.statusClass === 'red' ? 'color:#c62828' : row.statusClass === 'orange' ? 'color:#ef6c00' : ''">{{ row.result }}<span v-if="row.unit" style="font-weight:400;color:#90a4ae;margin-left:2px">{{ row.unit }}</span></strong></td>
                 <td>{{ row.range }}</td><td>{{ row.deviation || '-' }}</td><td>{{ row.tester }}</td>
                 <td><span class="status-dot" :class="row.statusClass"></span>{{ row.statusText }}</td>
@@ -120,6 +122,14 @@
       </div>
     </div>
   </div>
+
+  <BatchDataModal
+    v-model="batchModal.show"
+    :drug-id="route.query.drugId"
+    :drug-name="route.query.drug"
+    :drug-spec="currentDrug.spec"
+    :batch="batchModal.batch"
+  />
 </template>
 
 <script setup>
@@ -127,6 +137,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
+import BatchDataModal from '../components/BatchDataModal.vue'
 import { fetchAnalysis, authFetch } from '../utils/api.js'
 
 const router = useRouter()
@@ -143,6 +154,7 @@ const chartUnit = ref('')
 const controlLimits = ref(null)
 const dateFrom = ref('')
 const dateTo = ref('')
+const batchModal = ref({ show: false, batch: '' })
 
 function defaultDateRange() {
   const now = new Date()
@@ -331,6 +343,13 @@ async function switchTab(tab) {
   if (drugId || drugName) await loadAnalysis({ drugId, drugName }, tab)
 }
 
+function openBatch(batch) {
+  if (!batch) return
+  batchModal.value = { show: true, batch }
+}
+
+function closeBatchModal() { batchModal.value.show = false }
+
 function goBack() { router.push('/dashboard') }
 function exportReport() { alert('导出分析报告...') }
 function exportData() { alert('导出数据...') }
@@ -377,6 +396,8 @@ table { width: 100%; border-collapse: collapse; }
 th { background: #f8f9fa; padding: 12px 14px; text-align: left; font-size: 12px; color: #78909c; font-weight: 600; }
 td { padding: 12px 14px; font-size: 13px; border-bottom: 1px solid #f5f5f5; }
 tr:hover { background: #fafafa; }
+.batch-link { background: none; border: none; padding: 0; color: #1565c0; cursor: pointer; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
+.batch-link:hover { color: #0d47a1; }
 .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; }
 .status-dot.green { background: #4caf50; }
 .status-dot.orange { background: #ff9800; }

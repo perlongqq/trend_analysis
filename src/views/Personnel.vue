@@ -114,6 +114,63 @@
         <template v-if="canManagePersonnel">
           <div class="section-divider"></div>
 
+          <div class="pending-banner" v-if="pendingRequests.length">
+            <i class="fas fa-bell"></i>
+            <span>您有 <strong>{{ pendingRequests.length }}</strong> 条待处理的账号申请（注册 / 密码重置），请及时审批</span>
+          </div>
+
+          <div class="table-card" style="margin-bottom:20px">
+            <div class="table-header">
+              <h3><i class="fas fa-clipboard-check"></i> 待审批申请
+                <span style="font-size:13px;color:#90a4ae;font-weight:400">（共 {{ pendingRequests.length }} 条）</span>
+              </h3>
+              <button class="action-link" @click="loadPendingRequests" title="刷新申请列表" style="color:#1a237e"><i class="fas fa-sync-alt"></i></button>
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th>申请类型</th>
+                  <th>姓名</th>
+                  <th>工号</th>
+                  <th>部门</th>
+                  <th>职位</th>
+                  <th>联系电话</th>
+                  <th>邮箱</th>
+                  <th>申请角色</th>
+                  <th>提交时间</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="r in pendingRequests" :key="r.id">
+                  <td>
+                    <span class="request-badge" :class="r.type === 'register' ? 'register' : 'reset'">
+                      {{ r.type === 'register' ? '注册申请' : '密码重置' }}
+                    </span>
+                  </td>
+                  <td><strong>{{ r.real_name || r.current_real_name || '-' }}</strong></td>
+                  <td>{{ r.username }}</td>
+                  <td>{{ r.department || '-' }}</td>
+                  <td>{{ r.position || '-' }}</td>
+                  <td>{{ r.phone || '-' }}</td>
+                  <td>{{ r.email || '-' }}</td>
+                  <td>{{ r.role ? roleLabel(r.role) : '-' }}</td>
+                  <td>{{ fmtLogTime(r.created_at) }}</td>
+                  <td>
+                    <button class="action-link" style="color:#2e7d32" @click="approveRequest(r)" title="通过"><i class="fas fa-check"></i></button>
+                    <button class="action-link danger" @click="rejectRequest(r)" title="拒绝"><i class="fas fa-times"></i></button>
+                  </td>
+                </tr>
+                <tr v-if="pendingRequests.length === 0">
+                  <td colspan="10" style="text-align:center;padding:32px;color:#90a4ae">
+                    <i class="fas fa-check-circle" style="font-size:30px;display:block;margin-bottom:10px;color:#a5d6a7"></i>
+                    暂无待审批申请
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
           <div class="toolbar">
             <div class="filter-group">
               <label>部门</label>
@@ -299,7 +356,7 @@ import { ref, computed, onMounted } from 'vue'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
 import { isAdmin as checkAdmin, roleOptions, roleLabel } from '../role.js'
-import { fetchPersonnel, createPersonnel, updatePersonnel, deletePersonnel, fetchDepartments, changePassword, fetchCurrentUser, resetPassword, fetchLoginLogs, fetchUserPreferences, saveUserPreferences, uploadAvatar, fetchAvatar } from '../utils/api.js'
+import { fetchPersonnel, createPersonnel, updatePersonnel, deletePersonnel, fetchDepartments, changePassword, fetchCurrentUser, resetPassword, fetchLoginLogs, fetchUserPreferences, saveUserPreferences, uploadAvatar, fetchAvatar, fetchAccountRequests, approveAccountRequest, rejectAccountRequest } from '../utils/api.js'
 import { getThemes, getTheme, applyTheme } from '../theme.js'
 import { formatUTCDateTime } from '../utils/useTimezone.js'
 
@@ -316,6 +373,7 @@ const list = ref([])
 const filters = ref({ department: '', status: '', keyword: '' })
 const loginLogs = ref([])
 const logTotal = ref(0)
+const pendingRequests = ref([])
 const showDialog = ref(false)
 const isEdit = ref(false)
 
@@ -359,6 +417,7 @@ onMounted(async () => {
     await loadDepartments()
     await loadData()
     await loadLoginLogs()
+    await loadPendingRequests()
   }
 })
 
@@ -374,6 +433,52 @@ async function loadLoginLogs() {
       logTotal.value = res.total
     }
   } catch {}
+}
+
+async function loadPendingRequests() {
+  try {
+    const res = await fetchAccountRequests('pending')
+    if (res.success) pendingRequests.value = res.data || []
+  } catch {}
+}
+
+async function approveRequest(r) {
+  const label = r.type === 'register'
+    ? `注册申请「${r.real_name || r.username}」`
+    : `密码重置申请「${r.username}」`
+  if (!confirm(`确定通过${label}吗？`)) return
+  try {
+    const res = await approveAccountRequest(r.id)
+    if (res.success) {
+      alert(res.message || '已通过')
+      await loadPendingRequests()
+      if (r.type === 'register') {
+        await loadData()
+        await loadDepartments()
+      }
+    } else {
+      alert(res.message || '操作失败')
+      await loadPendingRequests()
+    }
+  } catch { alert('操作失败') }
+}
+
+async function rejectRequest(r) {
+  const label = r.type === 'register'
+    ? `注册申请「${r.real_name || r.username}」`
+    : `密码重置申请「${r.username}」`
+  const remark = prompt(`确定拒绝${label}吗？可填写拒绝原因：`, '')
+  if (remark === null) return
+  try {
+    const res = await rejectAccountRequest(r.id, remark)
+    if (res.success) {
+      alert('已拒绝该申请')
+      await loadPendingRequests()
+    } else {
+      alert(res.message || '操作失败')
+      await loadPendingRequests()
+    }
+  } catch { alert('操作失败') }
 }
 
 async function loadCurrentUser() {
@@ -671,6 +776,24 @@ tr:hover { background: #fafafa; }
 
 .role-badge { padding: 2px 10px; border-radius: 12px; font-size: 11px; font-weight: 600; background: #e3f2fd; color: #1565c0; }
 .role-badge.admin { background: #fff3e0; color: #ef6c00; }
+.pending-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #fff8e1;
+  border: 1px solid #ffe0b2;
+  color: #ef6c00;
+  border-radius: 12px;
+  padding: 12px 18px;
+  font-size: 13.5px;
+  font-weight: 500;
+  margin-bottom: 16px;
+}
+.pending-banner i { font-size: 16px; }
+.pending-banner strong { color: #d84315; font-size: 15px; }
+.request-badge { padding: 2px 10px; border-radius: 12px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.request-badge.register { background: #e8f5e9; color: #2e7d32; }
+.request-badge.reset { background: #fff3e0; color: #ef6c00; }
 
 .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; }
 .status-dot.green { background: #4caf50; }

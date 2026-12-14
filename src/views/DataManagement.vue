@@ -12,7 +12,15 @@
           </div>
         </div>
 
-        <div class="result-msg" v-if="resultMsg" :class="resultOk ? 'success' : 'error'">{{ resultMsg }}</div>
+        <div v-if="validating" class="validate-progress">
+          <div class="validate-progress-head">
+            <span><i class="fas fa-check-double"></i> 正在校验数据… {{ Math.round(validateProgress) }}%</span>
+          </div>
+          <div class="validate-progress-track">
+            <div class="validate-progress-fill" :style="{ width: validateProgress + '%' }"></div>
+          </div>
+        </div>
+        <div class="result-msg" v-else-if="resultMsg" :class="resultOk ? 'success' : 'error'">{{ resultMsg }}</div>
         <div class="result-details" :class="resultOk ? 'success' : 'error'" v-if="resultDetails.length">
           <div v-for="(line, idx) in resultDetails" :key="idx" :class="line.startsWith('  └') ? 'detail-line' : 'file-line'">{{ line }}</div>
         </div>
@@ -50,7 +58,8 @@
           </div>
           <button class="tool-btn" @click="loadData"><i class="fas fa-search"></i> 查询</button>
           <button v-if="canManageData" class="tool-btn validate-btn" @click="validateData" :disabled="validating"><i class="fas fa-check-double"></i> {{ validating ? '校验中...' : '校验数据是否合格' }}</button>
-          <button class="tool-btn export-btn" @click="exportData" :disabled="!filterDrugId || exporting"><i class="fas fa-file-excel"></i> {{ exporting ? '导出中...' : '导出Excel' }}</button>
+          <button v-if="canManageData" class="tool-btn export-btn" @click="exportData" :disabled="!filterDrugId || exporting"><i class="fas fa-file-excel"></i> {{ exporting ? '导出中...' : '导出Excel' }}</button>
+          <button class="tool-btn ledger-btn" @click="openLedger" :disabled="!filterDrugId" :title="filterDrugId ? '查看该品种所有批次的检验台账' : '请先选择品种'"><i class="fas fa-clipboard-list"></i> 检验台账</button>
         </div>
 
           <div class="table-card">
@@ -189,6 +198,21 @@
                   <i class="fas fa-file-excel"></i>
                   <span class="file-name">{{ sf.file.name }}</span>
                   <span class="file-size">({{ (sf.file.size / 1024).toFixed(1) }} KB)</span>
+                  <div class="file-progress">
+                    <div class="file-progress-track">
+                      <div
+                        class="file-progress-fill"
+                        :class="{ done: sf.status === 'done', error: sf.status === 'error', processing: sf.status === 'uploading' && sf.processing }"
+                        :style="{ width: (sf.progress || 0) + '%' }"
+                      ></div>
+                    </div>
+                    <span class="file-progress-text" :class="{ error: sf.status === 'error', done: sf.status === 'done' }">
+                      <template v-if="sf.status === 'done'">完成</template>
+                      <template v-else-if="sf.status === 'error'">失败</template>
+                      <template v-else-if="sf.status === 'uploading'">{{ sf.processing ? '处理中 ' + Math.round(sf.progress || 0) + '%' : '上传中…' }}</template>
+                      <template v-else>待导入</template>
+                    </span>
+                  </div>
                 </div>
                 <select v-model="sf.category" class="file-cat-select" @change="sf.drugId = ''">
                   <option value="">分类</option>
@@ -279,14 +303,23 @@
       </div>
     </div>
   </div>
+
+  <BatchLedgerModal
+    v-model="ledgerModal.show"
+    :drug-id="ledgerModal.drugId"
+    :drug-name="ledgerModal.drugName"
+    :drug-spec="ledgerModal.drugSpec"
+    :year="filterYear"
+  />
 </template>
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
+import BatchLedgerModal from '../components/BatchLedgerModal.vue'
 import { canManage } from '../role.js'
-import { authFetch, authDownload } from '../utils/api.js'
+import { authFetch, authDownload, authUpload } from '../utils/api.js'
 import { formatUTCDateTime } from '../utils/useTimezone.js'
 
 const imports = ref([])
@@ -310,7 +343,9 @@ const years = ref([])
 const jumpPage = ref(1)
 const categories = ref([])
 const validating = ref(false)
+const validateProgress = ref(0)
 const exporting = ref(false)
+const ledgerModal = ref({ show: false, drugId: '', drugName: '', drugSpec: '' })
 
 const filteredBrowseDrugs = computed(() => {
   if (!filterCategory.value) return drugs.value
@@ -543,15 +578,31 @@ async function loadData() {
 
 function autoSelectFile(sf) {
   const name = sf.file.name.replace(/\.(xlsx|xls|csv)$/i, '')
-  const parts = name.split(/[-_─—]+/)
+  const parts = name.split(/[-_─—]+/).map(s => s.trim()).filter(Boolean)
   if (parts.length < 2) return
-  const catName = parts[0].trim()
-  const drugName = parts[1].trim()
+  const catName = parts[0]
+  const drugName = parts[1]
   if (!catName || !drugName) return
   const cat = categories.value.find(c => c.name === catName)
   if (!cat) return
   sf.category = cat.name
-  const matched = drugs.value.find(d => d.category === sf.category && d.name === drugName)
+
+  // 文件名格式：分类-品名-规格-日期，中间部分组合成规格（如 SH-E50、ZW-HPMC-2910）
+  const middle = parts.slice(2)
+  let specCandidate = ''
+  if (middle.length >= 2 && /^\d{8}$/.test(middle[middle.length - 1])) {
+    specCandidate = middle.slice(0, -1).join('-')
+  } else if (middle.length === 1 && !/^\d{8}$/.test(middle[0])) {
+    specCandidate = middle[0]
+  }
+
+  const candidates = drugs.value.filter(d => d.category === sf.category && d.name === drugName)
+  // 优先按“品名+规格”精确匹配，避免同名不同规格（或重复品种）时选错
+  const exact = specCandidate
+    ? candidates.find(d => (d.spec || '').trim().toLowerCase() === specCandidate.toLowerCase())
+    : null
+  // 没有规格信息时，仅在同名品种唯一的情况下自动选择，否则留给用户手动选择
+  const matched = exact || (candidates.length === 1 ? candidates[0] : null)
   if (matched) sf.drugId = String(matched.id)
 }
 
@@ -560,7 +611,7 @@ function handleDrop(e) {
   if (files.length === 0) { alert('请选择 Excel 或 CSV 文件'); return }
   for (const f of files) {
     if (!selectedFiles.value.find(sf => sf.file.name === f.name && sf.file.size === f.size)) {
-      const sf = { file: f, drugId: '', category: '' }
+      const sf = { file: f, drugId: '', category: '', progress: 0, status: '', processing: false }
       selectedFiles.value.push(sf)
       autoSelectFile(sf)
     }
@@ -572,7 +623,7 @@ function handleFileSelect(e) {
   if (files.length === 0) { alert('请选择 Excel 或 CSV 文件'); return }
   for (const f of files) {
     if (!selectedFiles.value.find(sf => sf.file.name === f.name && sf.file.size === f.size)) {
-      const sf = { file: f, drugId: '', category: '' }
+      const sf = { file: f, drugId: '', category: '', progress: 0, status: '', processing: false }
       selectedFiles.value.push(sf)
       autoSelectFile(sf)
     }
@@ -589,6 +640,13 @@ function clearFiles() {
   importResultMsg.value = ''
 }
 
+function newProgressId() {
+  try {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID()
+  } catch {}
+  return `task-${Date.now()}-${Math.random().toString(16).slice(2)}`
+}
+
 async function handleImport() {
   const valid = selectedFiles.value.filter(sf => sf.drugId)
   if (valid.length === 0) { alert('请为至少一个文件选择品种'); return }
@@ -596,25 +654,72 @@ async function handleImport() {
   let successCount = 0; let failCount = 0; const details = []
   for (const sf of valid) {
     const fd = new FormData()
+    const importId = newProgressId()
     fd.append('file', sf.file)
     fd.append('drugId', sf.drugId)
+    fd.append('importId', importId)
+    sf.progress = 0
+    sf.processing = false
+    sf.status = 'uploading'
+
+    // 轮询服务端真实处理进度（上传阶段占整体 0-10%，处理阶段占 10-99%）
+    let pollTimer = null
+    let polling = false
+    const pollProgress = async () => {
+      if (polling) return
+      polling = true
+      try {
+        const p = await authFetch(`/api/data/import-progress/${encodeURIComponent(importId)}`)
+        const info = p && p.success ? p.data : null
+        if (info && info.phase === 'processing') {
+          sf.processing = true
+          const serverPct = Math.max(0, Math.min(100, Number(info.percent) || 0))
+          sf.progress = Math.max(sf.progress, Math.min(99, Math.round(10 + serverPct * 0.9)))
+        }
+      } catch {}
+      polling = false
+    }
+    pollTimer = setInterval(pollProgress, 350)
+    pollProgress()
+
     try {
-      const d = await authFetch('/api/data/import', { method: 'POST', body: fd })
+      const d = await authUpload('/api/data/import', fd, (p) => {
+        sf.progress = Math.max(sf.progress, Math.round(p * 0.1))
+        if (p >= 100) sf.processing = true
+      })
+      sf.processing = false
       if (d.success) {
+        sf.status = 'done'
+        sf.progress = 100
         successCount++; details.push(`${sf.file.name}: ${d.message}`)
         if (d.errors && d.errors.length) {
           for (const e of d.errors) details.push(`  └─ ${e}`)
         }
       } else {
+        sf.status = 'error'
         failCount++; details.push(`${sf.file.name}: ${d.message}`)
       }
-    } catch { failCount++; details.push(`${sf.file.name}: 导入失败（网络/服务异常）`) }
+    } catch {
+      sf.processing = false
+      sf.status = 'error'
+      failCount++; details.push(`${sf.file.name}: 导入失败（网络/服务异常）`)
+    } finally {
+      if (pollTimer) clearInterval(pollTimer)
+    }
   }
   importResultMsg.value = `成功 ${successCount} 个文件，失败 ${failCount} 个文件`
   importResultOk.value = failCount === 0
   importResultDetails.value = details
-  if (successCount > 0) { clearFiles(); await loadImports(); await loadData() }
   importing.value = false
+  if (successCount > 0) {
+    // 稍作停留，让用户看到每个文件的完成状态与进度条
+    await new Promise(r => setTimeout(r, 1000))
+    const message = importResultMsg.value
+    clearFiles()
+    importResultMsg.value = message
+    await loadImports()
+    await loadData()
+  }
 }
 
 function openEdit(row) {
@@ -623,6 +728,9 @@ function openEdit(row) {
     report_number: row.report_number || '',
     sampling_date: row.sampling_date ? row.sampling_date.slice(0, 10) : '',
     report_date: row.report_date ? row.report_date.slice(0, 10) : (row.test_date ? row.test_date.slice(0, 10) : ''),
+    packaging_spec: row.packaging_spec || '',
+    representative_quantity: row.representative_quantity || '',
+    manufacturer: row.manufacturer || '',
     result: row.result || '', unit: row.unit || '',
     tester: row.tester || '',
     oot: row.oot != null ? row.oot : 0, status: row.status || 'pass'
@@ -641,12 +749,11 @@ async function handleEditSave() {
     delete body.unit
     // oot 转为整数
     body.oot = body.oot ? 1 : 0
-    // 兼容旧数据未设置新字段
-    if (!body.sampling_date) body.sampling_date = null
-    if (!body.report_date) body.report_date = null
-    if (!body.packaging_spec) body.packaging_spec = null
-    if (!body.representative_quantity) body.representative_quantity = null
-    if (!body.manufacturer) body.manufacturer = null
+    // 未携带的字段交给后端保留原值，避免误清空；用户主动清空则存 null
+    for (const key of ['sampling_date', 'report_date', 'packaging_spec', 'representative_quantity', 'manufacturer']) {
+      if (body[key] === undefined) delete body[key]
+      else if (body[key] === '') body[key] = null
+    }
     const d = await authFetch(`/api/test-data/${body.id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -684,9 +791,31 @@ async function handleBatchDelete() {
 
 async function validateData() {
   validating.value = true
+  validateProgress.value = 0
   resultMsg.value = ''
+  const validationId = newProgressId()
+
+  // 轮询服务端真实校验进度
+  let pollTimer = null
+  let polling = false
+  const pollProgress = async () => {
+    if (polling) return
+    polling = true
+    try {
+      const p = await authFetch(`/api/test-data/validate-progress/${encodeURIComponent(validationId)}`)
+      const info = p && p.success ? p.data : null
+      if (info) {
+        const pct = Math.max(0, Math.min(100, Number(info.percent) || 0))
+        validateProgress.value = Math.max(validateProgress.value, pct)
+      }
+    } catch {}
+    polling = false
+  }
+  pollTimer = setInterval(pollProgress, 350)
+  pollProgress()
+
   try {
-    const body = {}
+    const body = { validationId }
     if (filterDrugId.value) body.drugId = filterDrugId.value
     if (filterTestItemId.value) body.testItemId = filterTestItemId.value
     if (filterYear.value) body.year = filterYear.value
@@ -695,10 +824,17 @@ async function validateData() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     })
+    if (pollTimer) clearInterval(pollTimer)
+    validateProgress.value = 100
+    // 进度完成后停留 1 秒，再显示校验结果
+    await new Promise(resolve => setTimeout(resolve, 1000))
     resultMsg.value = r.message
     resultOk.value = r.success
     if (r.success) await loadData()
   } catch {
+    if (pollTimer) clearInterval(pollTimer)
+    validateProgress.value = 100
+    await new Promise(resolve => setTimeout(resolve, 1000))
     resultMsg.value = '校验失败'
     resultOk.value = false
   }
@@ -722,6 +858,17 @@ async function exportData() {
     alert('导出失败: ' + (e.message || '未知错误'))
   }
   exporting.value = false
+}
+
+function openLedger() {
+  if (!filterDrugId.value) { alert('请先选择品种，再查看检验台账'); return }
+  const d = drugs.value.find(x => String(x.id) === String(filterDrugId.value))
+  ledgerModal.value = {
+    show: true,
+    drugId: filterDrugId.value,
+    drugName: d?.name || '',
+    drugSpec: d?.spec || ''
+  }
 }
 </script>
 
@@ -761,6 +908,10 @@ async function exportData() {
 .result-msg { padding: 12px 18px; border-radius: 10px; font-size: 13px; font-weight: 600; margin-bottom: 0; }
 .result-msg.success { background: #e8f5e9; color: #2e7d32; border-radius: 10px 10px 0 0; }
 .result-msg.error { background: #ffebee; color: #c62828; border-radius: 10px 10px 0 0; }
+.validate-progress { background: #fff8e1; border: 1px solid #ffe0b2; border-radius: 10px; padding: 12px 18px; margin-bottom: 20px; }
+.validate-progress-head { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 600; color: #ef6c00; margin-bottom: 8px; }
+.validate-progress-track { height: 8px; background: #fbe9c9; border-radius: 999px; overflow: hidden; }
+.validate-progress-fill { height: 100%; background: linear-gradient(90deg, #ffb74d, #ef6c00); border-radius: 999px; transition: width .2s ease; }
 .result-details { padding: 12px 18px; font-size: 12px; margin-bottom: 20px; border-radius: 0 0 10px 10px; }
 .result-details.success { background: #e8f5e9; }
 .result-details.error { background: #ffebee; }
@@ -783,8 +934,18 @@ async function exportData() {
 .file-item { display: flex; align-items: center; gap: 12px; padding: 10px 12px; background: white; border: 1px solid #e8e8e8; border-radius: 10px; margin-bottom: 8px; }
 .file-info { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
 .file-info i { font-size: 20px; color: #1a237e; }
-.file-name { font-size: 13px; font-weight: 600; color: #37474f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file-name { font-size: 13px; font-weight: 600; color: #37474f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; min-width: 0; }
 .file-size { font-size: 11px; color: #90a4ae; white-space: nowrap; }
+.file-progress { display: flex; align-items: center; gap: 8px; flex: 1 1 180px; min-width: 110px; margin-left: 6px; }
+.file-progress-track { flex: 1; height: 8px; background: #eceff1; border-radius: 999px; overflow: hidden; }
+.file-progress-fill { height: 100%; width: 0; border-radius: 999px; background: linear-gradient(90deg, #42a5f5, #1e88e5); transition: width .2s ease; }
+.file-progress-fill.done { background: linear-gradient(90deg, #66bb6a, #43a047); }
+.file-progress-fill.error { background: linear-gradient(90deg, #ef5350, #c62828); }
+.file-progress-fill.processing { background-color: #1e88e5; background-image: linear-gradient(45deg, rgba(255,255,255,.3) 25%, transparent 25%, transparent 50%, rgba(255,255,255,.3) 50%, rgba(255,255,255,.3) 75%, transparent 75%, transparent); background-size: 16px 16px; animation: progress-stripes .8s linear infinite; }
+@keyframes progress-stripes { from { background-position: 0 0; } to { background-position: 16px 0; } }
+.file-progress-text { font-size: 11px; color: #78909c; white-space: nowrap; min-width: 36px; text-align: right; }
+.file-progress-text.done { color: #2e7d32; }
+.file-progress-text.error { color: #c62828; }
 .file-cat-select { width: 130px; padding: 6px 10px; border: 1px solid #e0e0e0; border-radius: 8px; font-size: 12px; outline: none; flex-shrink: 0; }
 .file-drug-select { width: 200px; padding: 6px 10px; border: 1px solid #e0e0e0; border-radius: 8px; font-size: 12px; outline: none; flex-shrink: 0; }
 .file-remove { background: none; border: none; color: #c62828; font-size: 16px; cursor: pointer; padding: 4px 8px; border-radius: 6px; flex-shrink: 0; }
@@ -804,6 +965,9 @@ async function exportData() {
 .export-btn { background: #e8f5e9; border-color: #81c784; color: #2e7d32; }
 .export-btn:hover { background: #c8e6c9; }
 .export-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.ledger-btn { background: #e3f2fd; border-color: #90caf9; color: #1565c0; }
+.ledger-btn:hover { background: #bbdefb; }
+.ledger-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .table-card { background: white; border-radius: 16px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); overflow: hidden; }
 .table-header { padding: 18px 24px; border-bottom: 1px solid #f0f0f0; display: flex; justify-content: space-between; align-items: center; }

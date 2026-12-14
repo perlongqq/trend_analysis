@@ -19,10 +19,14 @@ async function request(url, options = {}) {
   return res.json()
 }
 
-export function login(username, password) {
+export function fetchCaptcha() {
+  return request('/captcha')
+}
+
+export function login(username, password, captchaId, captchaCode) {
   return request('/login', {
     method: 'POST',
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({ username, password, captchaId, captchaCode }),
   })
 }
 
@@ -143,6 +147,31 @@ export function resetPassword(userId) {
   return request(`/user/reset-password/${userId}`, { method: 'PUT' })
 }
 
+// === 账号申请（注册 / 忘记密码）===
+export function submitRegisterRequest(data) {
+  return request('/account-requests/register', { method: 'POST', body: JSON.stringify(data) })
+}
+
+export function submitResetPasswordRequest(username) {
+  return request('/account-requests/reset-password', { method: 'POST', body: JSON.stringify({ username }) })
+}
+
+export function fetchAccountRequests(status = 'pending') {
+  return request(`/account-requests?status=${encodeURIComponent(status)}`)
+}
+
+export function fetchPendingRequestCount() {
+  return request('/account-requests/pending-count')
+}
+
+export function approveAccountRequest(id, data = {}) {
+  return request(`/account-requests/${id}/approve`, { method: 'POST', body: JSON.stringify(data) })
+}
+
+export function rejectAccountRequest(id, remark = '') {
+  return request(`/account-requests/${id}/reject`, { method: 'POST', body: JSON.stringify({ remark }) })
+}
+
 export function fetchAnalysis(drug, projectName, dateFrom, dateTo) {
   const params = {}
   if (drug.drugId) params.drugId = drug.drugId
@@ -152,6 +181,22 @@ export function fetchAnalysis(drug, projectName, dateFrom, dateTo) {
   if (dateFrom) params.dateFrom = dateFrom
   if (dateTo) params.dateTo = dateTo
   return request('/analysis?' + new URLSearchParams(params).toString())
+}
+
+// 按品种+批号查询该批次全部检验数据
+export function fetchBatchData({ drugId, drugName, batch }) {
+  const params = {}
+  if (drugId) params.drugId = drugId
+  else if (drugName) params.drugName = drugName
+  params.batch = batch
+  return request('/test-data/batch?' + new URLSearchParams(params).toString())
+}
+
+// 按品种查询检验台账（多批次全项目）
+export function fetchLedger({ drugId, year }) {
+  const params = { drugId }
+  if (year) params.year = year
+  return request('/test-data/ledger?' + new URLSearchParams(params).toString())
 }
 
 // === Test Items API ===
@@ -183,6 +228,15 @@ export function uploadReport(formData) {
 
 export function deleteReport(id) {
   return request(`/reports/${id}`, { method: 'DELETE' })
+}
+
+// 批次厂检/自检报告
+export function uploadBatchReport(formData) {
+  return authUpload('/api/batch-reports/upload', formData)
+}
+
+export function deleteBatchReport(id) {
+  return authFetch(`/api/batch-reports/${id}`, { method: 'DELETE' })
 }
 
 export function fetchBatches(drugId) {
@@ -235,6 +289,43 @@ export function authFetch(url, options = {}) {
   return fetch(url, { ...options, headers }).then(r => {
     if (r.status === 401) { localStorage.removeItem('auth_token'); localStorage.removeItem('current_user'); window.location.href = '/login'; throw new Error('登录已过期') }
     return r.json()
+  })
+}
+
+// 带上传进度的文件上传（fetch 无法获取上传进度，使用 XHR）
+export function authUpload(url, formData, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', url)
+    const token = localStorage.getItem('auth_token')
+    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && typeof onProgress === 'function') {
+        onProgress(Math.min(100, Math.round((e.loaded / e.total) * 100)))
+      }
+    }
+    // 上传完成后进入“服务器处理中”阶段，避免进度条停在 99%
+    xhr.upload.onload = () => {
+      if (typeof onProgress === 'function') onProgress(100)
+    }
+    xhr.onload = () => {
+      if (xhr.status === 401) {
+        localStorage.removeItem('auth_token')
+        localStorage.removeItem('current_user')
+        window.location.href = '/login'
+        reject(new Error('登录已过期'))
+        return
+      }
+      let data
+      try { data = JSON.parse(xhr.responseText) } catch {
+        reject(new Error(`服务器返回异常（HTTP ${xhr.status}）`))
+        return
+      }
+      resolve(data)
+    }
+    xhr.onerror = () => reject(new Error('网络错误'))
+    xhr.onabort = () => reject(new Error('上传已取消'))
+    xhr.send(formData)
   })
 }
 

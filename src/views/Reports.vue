@@ -8,7 +8,7 @@
           <button class="back-btn" @click="$router.push('/dashboard')"><i class="fas fa-arrow-left"></i> 返回</button>
           <div>
             <h2 class="page-title">检验报告</h2>
-            <p class="page-subtitle">上传、查看和管理 PDF 格式的检验报告书</p>
+            <p class="page-subtitle">上传、查看和管理 PDF 格式的厂检报告书与自检报告书</p>
           </div>
         </div>
 
@@ -16,7 +16,7 @@
           <div class="upload-area" @drop.prevent="handleDrop" @dragover.prevent @click="$refs.fileInput.click()">
             <i class="fas fa-cloud-upload-alt"></i>
             <h3>拖拽 PDF 文件到此处，或点击选择文件</h3>
-            <p>支持多选 PDF 格式，单文件不超过 20MB</p>
+            <p>支持多选 PDF 格式，单文件不超过 20MB；上传前请选择厂检 / 自检类型</p>
             <input type="file" ref="fileInput" accept=".pdf" multiple @change="handleFileSelect" hidden>
           </div>
           <div class="file-table" v-if="fileEntries.length">
@@ -30,6 +30,10 @@
                 </div>
               </div>
               <div class="file-fields">
+                <select v-model="entry.reportType" class="file-select file-type">
+                  <option value="factory">厂检报告</option>
+                  <option value="self">自检报告</option>
+                </select>
                 <select v-model="entry.category" @change="e => onFileCatChange(idx, e.target.value)" class="file-select" :class="{ invalid: !entry.category }">
                   <option value="">选择分类</option>
                   <option v-for="c in categories" :key="c.id" :value="c.name">{{ c.name }}</option>
@@ -51,6 +55,14 @@
         </div>
 
         <div class="search-bar">
+          <div class="search-group">
+            <label>报告类型</label>
+            <select v-model="reportTypeFilter" @change="currentPage = 1">
+              <option value="">全部类型</option>
+              <option value="factory">厂检报告</option>
+              <option value="self">自检报告</option>
+            </select>
+          </div>
           <div class="search-group">
             <label>分类</label>
             <select v-model="reportCategory" @change="reportCategoryChanged">
@@ -88,11 +100,16 @@
           </div>
           <table>
             <thead>
-              <tr><th>文件名</th><th>关联品种</th><th>批号</th><th>文件大小</th><th>上传时间</th><th>操作</th></tr>
+              <tr><th>文件名</th><th>报告类型</th><th>关联品种</th><th>批号</th><th>文件大小</th><th>上传时间</th><th>操作</th></tr>
             </thead>
             <tbody>
               <tr v-for="r in pagedData" :key="r.id">
                 <td><i class="fas fa-file-pdf" style="color:#c62828;margin-right:6px"></i>{{ r.display_name || r.filename }}</td>
+                <td>
+                  <span class="type-badge" :class="r.report_type === 'self' ? 'self' : 'factory'">
+                    {{ r.report_type === 'self' ? '自检报告' : '厂检报告' }}
+                  </span>
+                </td>
                 <td>{{ r.drug_name || '-' }}</td>
                 <td>{{ r.batch_number || '-' }}</td>
                 <td>{{ formatSize(r.file_size) }}</td>
@@ -103,7 +120,7 @@
                 </td>
               </tr>
               <tr v-if="list.length === 0">
-                <td colspan="6" style="text-align:center;padding:40px;color:#90a4ae">
+                <td colspan="7" style="text-align:center;padding:40px;color:#90a4ae">
                   暂无上传的报告
                 </td>
               </tr>
@@ -129,7 +146,7 @@ import { ref, computed, onMounted } from 'vue'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
 import { fetchReports, uploadReport, deleteReport, fetchDrugs, fetchDrugCategories } from '../utils/api.js'
-import { isAdmin as checkAdmin, canManage as checkCanManage } from '../role.js'
+import { canManage as checkCanManage } from '../role.js'
 import { formatUTCDateTime } from '../utils/useTimezone.js'
 
 const isAdmin = computed(() => {
@@ -142,7 +159,7 @@ const isAdmin = computed(() => {
 const canDelete = computed(() => {
   try {
     const user = JSON.parse(localStorage.getItem('current_user'))
-    return checkAdmin(user?.role)
+    return checkCanManage(user?.role)
   } catch { return false }
 })
 
@@ -150,6 +167,7 @@ const list = ref([])
 const drugs = ref([])
 const categories = ref([])
 const reportCategory = ref('')
+const reportTypeFilter = ref('')
 const fileEntries = ref([])
 const uploading = ref(false)
 const uploadProgress = ref('')
@@ -180,6 +198,9 @@ function reportCategoryChanged() { searchDrug.value = ''; currentPage.value = 1 
 
 const filteredList = computed(() => {
   let data = list.value
+  if (reportTypeFilter.value) {
+    data = data.filter(r => (r.report_type || 'factory') === reportTypeFilter.value)
+  }
   if (reportCategory.value && !searchDrug.value) {
     const drugIdsInCat = new Set(drugs.value.filter(d => d.category === reportCategory.value).map(d => d.id))
     data = data.filter(r => drugIdsInCat.has(r.drug_id))
@@ -252,7 +273,7 @@ function formatSize(bytes) {
 
 function addFiles(files) {
   for (const f of files) {
-    fileEntries.value.push({ file: f, category: '', drugId: '', batch: '' })
+    fileEntries.value.push({ file: f, category: '', drugId: '', batch: '', reportType: 'factory' })
   }
 }
 
@@ -288,8 +309,8 @@ async function handleUpload() {
         fd.append('file', entry.file)
         fd.append('drugId', entry.drugId)
         fd.append('batch', entry.batch)
-        const res = await uploadReport(fd)
-        const data = await res.json()
+        fd.append('reportType', entry.reportType || 'factory')
+        const data = await uploadReport(fd)
         if (data.success) success++
         else fail++
       } catch { fail++ }
@@ -347,6 +368,7 @@ async function handleDelete(r) {
 .file-fields { display: flex; gap: 8px; flex: 1; align-items: center; }
 .file-select, .file-input { padding: 6px 10px; border: 1px solid #e0e0e0; border-radius: 6px; font-size: 12px; outline: none; background: white; }
 .file-select { flex: 1; min-width: 0; }
+.file-type { flex: 0 0 auto; width: 106px; min-width: 96px; }
 .file-input { width: 120px; min-width: 80px; }
 .file-select.invalid { border-color: #ef9a9a; }
 .file-remove { background: none; border: none; cursor: pointer; color: #bbb; font-size: 14px; padding: 4px 6px; flex-shrink: 0; }
@@ -386,4 +408,7 @@ td { padding: 12px 14px; font-size: 13px; border-bottom: 1px solid #f5f5f5; }
 tr:hover { background: #fafafa; }
 .action-link { background: none; border: none; cursor: pointer; padding: 4px 8px; color: #1565c0; font-size: 14px; }
 .action-link.danger { color: #c62828; }
+.type-badge { display: inline-block; padding: 2px 9px; border-radius: 10px; font-size: 11.5px; font-weight: 600; white-space: nowrap; }
+.type-badge.factory { color: #1565c0; background: #e3f2fd; border: 1px solid #90caf9; }
+.type-badge.self { color: #2e7d32; background: #e8f5e9; border: 1px solid #a5d6a7; }
 </style>
