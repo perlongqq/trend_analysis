@@ -130,6 +130,14 @@
     :drug-spec="currentDrug.spec"
     :batch="batchModal.batch"
   />
+
+  <LoadingOverlay
+    :show="overlayVisible"
+    title="正在加载趋势数据"
+    subtitle="正在读取检验数据并生成趋势图，请稍候…"
+    :progress="loadingProgress"
+    :offset-left="240"
+  />
 </template>
 
 <script setup>
@@ -138,6 +146,7 @@ import { useRouter, useRoute } from 'vue-router'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
 import BatchDataModal from '../components/BatchDataModal.vue'
+import LoadingOverlay from '../components/LoadingOverlay.vue'
 import { fetchAnalysis, authFetch } from '../utils/api.js'
 
 const router = useRouter()
@@ -155,6 +164,38 @@ const controlLimits = ref(null)
 const dateFrom = ref('')
 const dateTo = ref('')
 const batchModal = ref({ show: false, batch: '' })
+
+// 全屏加载遮罩：用计数支持嵌套加载，避免多个请求之间闪烁
+const overlayVisible = ref(true)
+const loadingCount = ref(0)
+const loadingProgress = ref(0)
+let overlayHideTimer = null
+
+function setLoadingProgress(value) {
+  const next = Math.max(0, Math.min(100, Number(value) || 0))
+  if (next > loadingProgress.value) loadingProgress.value = next
+}
+
+async function withPageLoading(task) {
+  loadingCount.value++
+  if (loadingCount.value === 1) {
+    clearTimeout(overlayHideTimer)
+    loadingProgress.value = 8
+    overlayVisible.value = true
+  }
+  try {
+    return await task()
+  } finally {
+    loadingCount.value--
+    if (loadingCount.value === 0) {
+      loadingProgress.value = 100
+      clearTimeout(overlayHideTimer)
+      overlayHideTimer = setTimeout(() => {
+        if (loadingCount.value === 0) overlayVisible.value = false
+      }, 180)
+    }
+  }
+}
 
 function defaultDateRange() {
   const now = new Date()
@@ -287,44 +328,52 @@ const statBoxes = computed(() => {
 })
 
 onMounted(async () => {
-  const drugId = route.query.drugId
-  const drugName = route.query.drug
-  const projectName = route.query.project
-  if ((drugId || drugName) && projectName) {
-    activeTab.value = projectName
-    defaultDateRange()
-    await loadAnalysis({ drugId, drugName }, projectName, dateFrom.value, dateTo.value)
-    if (historyData.value.length < 6) {
-      dateFrom.value = ''
-      dateTo.value = ''
-      await loadAnalysis({ drugId, drugName }, projectName)
-    }
-    try {
-      const url = drugId ? `/api/test-items?drugId=${drugId}` : `/api/test-items?drugName=${encodeURIComponent(drugName)}`
-      const itemsRes = await authFetch(url)
-      if (itemsRes.success && itemsRes.data.length) {
-        projectTabs.value = [...new Set(itemsRes.data.map(i => i.name))]
+  await withPageLoading(async () => {
+    const drugId = route.query.drugId
+    const drugName = route.query.drug
+    const projectName = route.query.project
+    if ((drugId || drugName) && projectName) {
+      setLoadingProgress(12)
+      activeTab.value = projectName
+      defaultDateRange()
+      await loadAnalysis({ drugId, drugName }, projectName, dateFrom.value, dateTo.value)
+      if (historyData.value.length < 6) {
+        dateFrom.value = ''
+        dateTo.value = ''
+        await loadAnalysis({ drugId, drugName }, projectName)
       }
-    } catch {}
-  }
+      setLoadingProgress(92)
+      try {
+        const url = drugId ? `/api/test-items?drugId=${drugId}` : `/api/test-items?drugName=${encodeURIComponent(drugName)}`
+        const itemsRes = await authFetch(url)
+        if (itemsRes.success && itemsRes.data.length) {
+          projectTabs.value = [...new Set(itemsRes.data.map(i => i.name))]
+        }
+      } catch {}
+    }
+  })
 })
 
 async function loadAnalysis(drug, projectName, dFrom, dTo) {
-  const res = await fetchAnalysis(drug, projectName, dFrom, dTo)
-  if (res.success) {
-    const d = res.data
-    currentDrug.value = {
-      name: d.drug.name, category: d.drug.category || '', type: d.drug.type || '',
-      approval: d.drug.approval_number || '', spec: d.drug.spec || '',
-      manufacturer: d.drug.manufacturer || ''
+  return withPageLoading(async () => {
+    setLoadingProgress(35)
+    const res = await fetchAnalysis(drug, projectName, dFrom, dTo)
+    setLoadingProgress(82)
+    if (res.success) {
+      const d = res.data
+      currentDrug.value = {
+        name: d.drug.name, category: d.drug.category || '', type: d.drug.type || '',
+        approval: d.drug.approval_number || '', spec: d.drug.spec || '',
+        manufacturer: d.drug.manufacturer || ''
+      }
+      stats.value = d.stats
+      historyData.value = d.history
+      lowerLimit.value = d.lowerLimit
+      upperLimit.value = d.upperLimit
+      chartUnit.value = d.unit || ''
+      controlLimits.value = d.controlLimits || null
     }
-    stats.value = d.stats
-    historyData.value = d.history
-    lowerLimit.value = d.lowerLimit
-    upperLimit.value = d.upperLimit
-    chartUnit.value = d.unit || ''
-    controlLimits.value = d.controlLimits || null
-  }
+  })
 }
 
 async function applyDateFilter() {

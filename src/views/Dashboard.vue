@@ -122,6 +122,14 @@
     :drug-spec="batchModal.drugSpec"
     :batch="batchModal.batch"
   />
+
+  <LoadingOverlay
+    :show="overlayVisible"
+    title="正在加载趋势数据"
+    subtitle="正在读取检验数据并生成趋势分析列表，请稍候…"
+    :progress="loadingProgress"
+    :offset-left="240"
+  />
 </template>
 
 <script setup>
@@ -130,6 +138,7 @@ import { useRouter } from 'vue-router'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
 import BatchDataModal from '../components/BatchDataModal.vue'
+import LoadingOverlay from '../components/LoadingOverlay.vue'
 import { authFetch } from '../utils/api.js'
 
 const router = useRouter()
@@ -149,6 +158,38 @@ const drugs = ref([])
 const pageSize = ref(10)
 const currentPage = ref(1)
 const batchModal = ref({ show: false, batch: '', drugId: '', drugName: '', drugSpec: '' })
+
+// 全屏加载遮罩：用计数支持嵌套加载，避免多个请求之间闪烁
+const overlayVisible = ref(true)
+const loadingCount = ref(0)
+const loadingProgress = ref(0)
+let overlayHideTimer = null
+
+function setLoadingProgress(value) {
+  const next = Math.max(0, Math.min(100, Number(value) || 0))
+  if (next > loadingProgress.value) loadingProgress.value = next
+}
+
+async function withPageLoading(task) {
+  loadingCount.value++
+  if (loadingCount.value === 1) {
+    clearTimeout(overlayHideTimer)
+    loadingProgress.value = 8
+    overlayVisible.value = true
+  }
+  try {
+    return await task()
+  } finally {
+    loadingCount.value--
+    if (loadingCount.value === 0) {
+      loadingProgress.value = 100
+      clearTimeout(overlayHideTimer)
+      overlayHideTimer = setTimeout(() => {
+        if (loadingCount.value === 0) overlayVisible.value = false
+      }, 180)
+    }
+  }
+}
 
 const filteredItemNames = computed(() => {
   if (!filters.value.drugId) return itemNames.value
@@ -198,29 +239,35 @@ const pageNumbers = computed(() => {
 function goPage(p) { if (p >= 1 && p <= totalPages.value) currentPage.value = p }
 
 onMounted(async () => {
-  try {
-    const [s, d, c] = await Promise.all([
-      authFetch('/api/stats'),
-      authFetch('/api/test-data'),
-      authFetch('/api/drug-categories')
-    ])
-    if (s.success) {
-      stats.value = [
-        { value: String(s.data.drugCount), label: '在检品种总数', icon: 'fas fa-capsules', color: 'blue', trend: '数据库统计', trendDir: 'up', trendIcon: 'fas fa-arrow-up', clickable: true, statusFilter: '' },
-        { value: String(s.data.itemCount), label: '检验数据总数', icon: 'fas fa-vial', color: 'green', trend: '数据库统计', trendDir: 'up', trendIcon: 'fas fa-arrow-up', clickable: true, statusFilter: '' },
-        { value: String(s.data.ootCount), label: '预警', icon: 'fas fa-exclamation-triangle', color: 'orange', trend: '需关注', trendDir: 'down', trendIcon: 'fas fa-arrow-down', clickable: true, statusFilter: 'OOT' },
-        { value: String(s.data.failCount), label: '不合格记录', icon: 'fas fa-times-circle', color: 'red', trend: '待处理', trendDir: 'down', trendIcon: 'fas fa-arrow-down', clickable: true, statusFilter: '不合格' },
-      ]
-    }
-    if (d.success) {
-      allData.value = d.data
-      const names = [...new Set(d.data.map(r => r.project).filter(Boolean))]
-      itemNames.value = names.sort()
-    }
-    if (c.success) categories.value = c.data
-    const drugRes = await authFetch('/api/drugs')
-    if (drugRes.success) drugs.value = drugRes.data
-  } catch {}
+  await withPageLoading(async () => {
+    try {
+      setLoadingProgress(15)
+      const [s, d, c] = await Promise.all([
+        authFetch('/api/stats'),
+        authFetch('/api/test-data'),
+        authFetch('/api/drug-categories')
+      ])
+      setLoadingProgress(70)
+      if (s.success) {
+        stats.value = [
+          { value: String(s.data.drugCount), label: '在检品种总数', icon: 'fas fa-capsules', color: 'blue', trend: '数据库统计', trendDir: 'up', trendIcon: 'fas fa-arrow-up', clickable: true, statusFilter: '' },
+          { value: String(s.data.itemCount), label: '检验数据总数', icon: 'fas fa-vial', color: 'green', trend: '数据库统计', trendDir: 'up', trendIcon: 'fas fa-arrow-up', clickable: true, statusFilter: '' },
+          { value: String(s.data.ootCount), label: '预警', icon: 'fas fa-exclamation-triangle', color: 'orange', trend: '需关注', trendDir: 'down', trendIcon: 'fas fa-arrow-down', clickable: true, statusFilter: 'OOT' },
+          { value: String(s.data.failCount), label: '不合格记录', icon: 'fas fa-times-circle', color: 'red', trend: '待处理', trendDir: 'down', trendIcon: 'fas fa-arrow-down', clickable: true, statusFilter: '不合格' },
+        ]
+      }
+      if (d.success) {
+        allData.value = d.data
+        const names = [...new Set(d.data.map(r => r.project).filter(Boolean))]
+        itemNames.value = names.sort()
+      }
+      if (c.success) categories.value = c.data
+      setLoadingProgress(90)
+      const drugRes = await authFetch('/api/drugs')
+      if (drugRes.success) drugs.value = drugRes.data
+      setLoadingProgress(96)
+    } catch {}
+  })
 })
 
 function handleFilter() {

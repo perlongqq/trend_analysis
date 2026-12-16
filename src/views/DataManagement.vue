@@ -311,6 +311,14 @@
     :drug-spec="ledgerModal.drugSpec"
     :year="filterYear"
   />
+
+  <LoadingOverlay
+    :show="overlayVisible"
+    :title="loadingText"
+    :subtitle="loadingSubtitle"
+    :progress="loadingProgress"
+    :offset-left="240"
+  />
 </template>
 
 <script setup>
@@ -318,6 +326,7 @@ import { ref, computed, onMounted } from 'vue'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
 import BatchLedgerModal from '../components/BatchLedgerModal.vue'
+import LoadingOverlay from '../components/LoadingOverlay.vue'
 import { canManage } from '../role.js'
 import { authFetch, authDownload, authUpload } from '../utils/api.js'
 import { formatUTCDateTime } from '../utils/useTimezone.js'
@@ -346,6 +355,41 @@ const validating = ref(false)
 const validateProgress = ref(0)
 const exporting = ref(false)
 const ledgerModal = ref({ show: false, drugId: '', drugName: '', drugSpec: '' })
+
+// 全屏加载遮罩：用计数支持嵌套加载，避免多个请求之间闪烁
+const overlayVisible = ref(true)
+const loadingCount = ref(0)
+const loadingText = ref('正在加载数据')
+const loadingSubtitle = ref('正在读取数据库中的检验数据，请稍候…')
+const loadingProgress = ref(0)
+let overlayHideTimer = null
+
+function setLoadingProgress(value) {
+  const next = Math.max(0, Math.min(100, Number(value) || 0))
+  if (next > loadingProgress.value) loadingProgress.value = next
+}
+
+async function withPageLoading(task, text = '正在加载数据') {
+  loadingCount.value++
+  if (loadingCount.value === 1) {
+    clearTimeout(overlayHideTimer)
+    loadingProgress.value = 8
+    loadingText.value = text
+    overlayVisible.value = true
+  }
+  try {
+    return await task()
+  } finally {
+    loadingCount.value--
+    if (loadingCount.value === 0) {
+      loadingProgress.value = 100
+      clearTimeout(overlayHideTimer)
+      overlayHideTimer = setTimeout(() => {
+        if (loadingCount.value === 0) overlayVisible.value = false
+      }, 180)
+    }
+  }
+}
 
 const filteredBrowseDrugs = computed(() => {
   if (!filterCategory.value) return drugs.value
@@ -394,13 +438,17 @@ function filterCategoryChanged() {
 }
 
 async function filterDrugChanged() {
-  filterTestItemId.value = ''
-  filterTestItemOptions.value = []
-  if (filterDrugId.value) {
-    const res = await authFetch(`/api/test-items?drugId=${filterDrugId.value}`)
-    if (res.success) filterTestItemOptions.value = res.data
-  }
-  loadData()
+  return withPageLoading(async () => {
+    filterTestItemId.value = ''
+    filterTestItemOptions.value = []
+    if (filterDrugId.value) {
+      setLoadingProgress(20)
+      const res = await authFetch(`/api/test-items?drugId=${filterDrugId.value}`)
+      if (res.success) filterTestItemOptions.value = res.data
+    }
+    setLoadingProgress(40)
+    await loadData()
+  }, '正在加载检验数据')
 }
 const showEdit = ref(false)
 const saving = ref(false)
@@ -534,15 +582,20 @@ async function saveManual() {
 }
 
 onMounted(async () => {
-  await loadImports()
-  const [drugRes, catRes] = await Promise.all([
-    authFetch('/api/drugs'),
-    authFetch('/api/drug-categories')
-  ])
-  if (drugRes.success) { drugs.value = drugRes.data; manualDrugs.value = drugRes.data }
-  if (catRes.success) categories.value = catRes.data
-  years.value = Array.from({length: 10}, (_, i) => String(2020 + i))
-  await loadData()
+  await withPageLoading(async () => {
+    setLoadingProgress(12)
+    await loadImports()
+    setLoadingProgress(30)
+    const [drugRes, catRes] = await Promise.all([
+      authFetch('/api/drugs'),
+      authFetch('/api/drug-categories')
+    ])
+    if (drugRes.success) { drugs.value = drugRes.data; manualDrugs.value = drugRes.data }
+    if (catRes.success) categories.value = catRes.data
+    years.value = Array.from({length: 10}, (_, i) => String(2020 + i))
+    setLoadingProgress(55)
+    await loadData()
+  }, '正在加载数据')
 })
 
 async function loadImports() {
@@ -560,20 +613,25 @@ async function clearImports() {
 }
 
 async function loadData() {
-  currentPage.value = 1
-  const params = new URLSearchParams()
-  if (filterDrugId.value) params.set('drugId', filterDrugId.value)
-  if (filterTestItemId.value) params.set('testItemId', filterTestItemId.value)
-  if (filterYear.value) params.set('year', filterYear.value)
-  const d = await authFetch(`/api/test-data/manage?${params}`)
-  if (d.success) {
-    if (filterCategory.value && !filterDrugId.value) {
-      const catDrugIds = new Set(drugs.value.filter(d => d.category === filterCategory.value).map(d => d.id))
-      dataList.value = d.data.filter(r => catDrugIds.has(r.drug_id))
-    } else {
-      dataList.value = d.data
+  return withPageLoading(async () => {
+    currentPage.value = 1
+    setLoadingProgress(20)
+    const params = new URLSearchParams()
+    if (filterDrugId.value) params.set('drugId', filterDrugId.value)
+    if (filterTestItemId.value) params.set('testItemId', filterTestItemId.value)
+    if (filterYear.value) params.set('year', filterYear.value)
+    setLoadingProgress(45)
+    const d = await authFetch(`/api/test-data/manage?${params}`)
+    setLoadingProgress(88)
+    if (d.success) {
+      if (filterCategory.value && !filterDrugId.value) {
+        const catDrugIds = new Set(drugs.value.filter(d => d.category === filterCategory.value).map(d => d.id))
+        dataList.value = d.data.filter(r => catDrugIds.has(r.drug_id))
+      } else {
+        dataList.value = d.data
+      }
     }
-  }
+  }, '正在加载检验数据')
 }
 
 function autoSelectFile(sf) {
