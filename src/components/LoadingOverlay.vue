@@ -7,7 +7,7 @@
         role="status"
         aria-live="polite"
         aria-busy="true"
-        :style="{ left: offsetLeft + 'px' }"
+        :style="{ left: effectiveOffsetLeft + 'px' }"
       >
         <div class="page-loading-card">
           <div class="page-loading-icon">
@@ -38,6 +38,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { isMobile } from '../utils/mobileNav.js'
 
 const props = defineProps({
   show: { type: Boolean, default: false },
@@ -53,6 +54,12 @@ const clampProgress = computed(() => {
   const value = Number(props.progress)
   if (!Number.isFinite(value)) return 0
   return Math.max(0, Math.min(100, value))
+})
+
+// 移动端侧边栏为抽屉式，遮罩覆盖整个视口
+const effectiveOffsetLeft = computed(() => {
+  if (isMobile.value) return 0
+  return Math.max(0, Number(props.offsetLeft) || 0)
 })
 </script>
 
@@ -143,5 +150,27 @@ const clampProgress = computed(() => {
 .page-loading-fade-enter-from,
 .page-loading-fade-leave-to {
   opacity: 0;
+}
+
+@media (max-width: 900px) {
+  .page-loading-mask {
+    padding: 16px;
+  }
+  .page-loading-card {
+    width: min(320px, 88vw);
+    padding: 26px 20px 20px;
+  }
+  .page-loading-icon {
+    width: 56px;
+    height: 56px;
+    margin-bottom: 14px;
+    font-size: 24px;
+  }
+  .page-loading-card h3 {
+    font-size: 16px;
+  }
+  .page-loading-card p {
+    font-size: 12px;
+  }
 }
 </style>

@@ -595,6 +595,7 @@ function goApprove() {
   max-width: 720px;
   max-height: 90vh;
   overflow-y: auto;
+  box-sizing: border-box;
   box-shadow: 0 25px 80px rgba(0,0,0,0.35);
   padding: 26px 30px 24px;
   color: #37474f;
@@ -735,9 +736,13 @@ function goApprove() {
   font-size: 12px;
 }
 @media (max-width: 600px) {
-  .login-container { width: 100%; padding: 36px 24px; }
+  .login-page { padding: 16px; box-sizing: border-box; }
+  .login-container { width: 100%; max-width: 480px; padding: 32px 20px; box-sizing: border-box; }
+  .logo-section h1 { font-size: 19px; }
   .form-grid { grid-template-columns: 1fr; }
-  .modal-card { padding: 20px 18px; }
+  .modal-mask { padding: 14px; }
+  .modal-card { padding: 20px 18px; box-sizing: border-box; }
+  .modal-foot { flex-wrap: wrap; }
   .btn-row { flex-direction: column; }
   .register-btn { flex: none; width: 100%; }
 }

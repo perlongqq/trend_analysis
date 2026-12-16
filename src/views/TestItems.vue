@@ -44,6 +44,7 @@
               <span>条</span>
             </div>
           </div>
+          <div class="table-responsive">
           <table>
             <thead>
               <tr><th>品名</th><th>项目名称</th><th>单位</th><th>下限</th><th>上限</th><th>操作</th></tr>
@@ -65,6 +66,7 @@
               </tr>
             </tbody>
           </table>
+          </div>
           <div class="pagination" v-if="totalPages > 1">
             <span :class="{ disabled: currentPage <= 1 }" @click="goPage(currentPage - 1)">上一页</span>
             <span v-for="p in pageNumbers" :key="p" :class="{ active: p === currentPage }" @click="p !== '...' && goPage(p)">{{ p }}</span>

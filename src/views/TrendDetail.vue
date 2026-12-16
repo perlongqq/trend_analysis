@@ -103,6 +103,7 @@
             <h3><i class="fas fa-table"></i> {{ activeTab }}历史数据明细</h3>
             <button class="btn btn-outline" style="padding:7px 14px;font-size:12px" @click="exportData"><i class="fas fa-download"></i> 导出</button>
           </div>
+          <div class="table-responsive">
           <table>
             <thead><tr><th>序号</th><th>批号</th><th>报告日期</th><th>检验结果</th><th>标准范围</th><th>偏差</th><th>数据上传者</th><th>状态</th><th>OOT</th></tr></thead>
             <tbody>
@@ -118,6 +119,7 @@
               <tr v-if="historyData.length === 0"><td colspan="9" style="text-align:center;padding:40px;color:#90a4ae">暂无数据</td></tr>
             </tbody>
           </table>
+          </div>
         </div>
       </div>
     </div>
@@ -280,7 +282,7 @@ function showTooltip(e, pt) {
   const rect = el.getBoundingClientRect()
   tooltip.value = {
     show: true,
-    x: e.clientX - rect.left + 15,
+    x: e.clientX - rect.left + el.scrollLeft + 15,
     y: e.clientY - rect.top - 10,
     data: pt
   }
@@ -291,7 +293,7 @@ function moveTooltip(e) {
   const el = e.currentTarget.closest('.chart-section')
   if (!el) return
   const rect = el.getBoundingClientRect()
-  tooltip.value.x = e.clientX - rect.left + 15
+  tooltip.value.x = e.clientX - rect.left + el.scrollLeft + 15
   tooltip.value.y = e.clientY - rect.top - 10
 }
 

@@ -126,6 +126,7 @@
               </h3>
               <button class="action-link" @click="loadPendingRequests" title="刷新申请列表" style="color:#1a237e"><i class="fas fa-sync-alt"></i></button>
             </div>
+            <div class="table-responsive">
             <table>
               <thead>
                 <tr>
@@ -169,6 +170,7 @@
                 </tr>
               </tbody>
             </table>
+            </div>
           </div>
 
           <div class="toolbar">
@@ -199,6 +201,7 @@
             <div class="table-header">
               <h3><i class="fas fa-users"></i> 人员列表 <span style="font-size:13px;color:#90a4ae;font-weight:400">（共 {{ list.length }} 人）</span></h3>
             </div>
+            <div class="table-responsive">
             <table>
               <thead>
                 <tr>
@@ -239,6 +242,7 @@
                 </tr>
               </tbody>
             </table>
+            </div>
           </div>
 
           <div class="section-divider"></div>

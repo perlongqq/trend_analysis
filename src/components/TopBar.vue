@@ -1,9 +1,12 @@
 <template>
   <div class="top-bar">
+    <button class="menu-toggle" @click="toggleSidebar" aria-label="打开导航菜单">
+      <i class="fas fa-bars"></i>
+    </button>
     <div class="breadcrumb" v-html="breadcrumbHtml"></div>
     <div class="user-info">
       <div class="user-avatar">{{ userInitial }}</div>
-      <span style="font-size:13px;font-weight:600;">{{ userDisplayName }}</span>
+      <span class="user-name">{{ userDisplayName }}</span>
       <button class="logout-btn" @click="handleLogout" title="退出登录"><i class="fas fa-sign-out-alt"></i></button>
     </div>
   </div>
@@ -12,6 +15,7 @@
 <script setup>
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
+import { toggleSidebar } from '../utils/mobileNav.js'
 
 const router = useRouter()
 
@@ -45,10 +49,17 @@ function handleLogout() {
   background: white; padding: 15px 30px;
   display: flex; justify-content: space-between; align-items: center;
   box-shadow: 0 2px 10px rgba(0,0,0,0.05); position: sticky; top: 0; z-index: 50;
+  gap: 12px;
 }
-.breadcrumb { color: #78909c; font-size: 13px; }
+.menu-toggle {
+  display: none; align-items: center; justify-content: center;
+  width: 36px; height: 36px; border: none; border-radius: 8px;
+  background: #f1f4f9; color: #1a237e; font-size: 16px; cursor: pointer;
+  flex-shrink: 0;
+}
+.breadcrumb { color: #78909c; font-size: 13px; min-width: 0; }
 .breadcrumb :deep(span) { color: #1a237e; font-weight: 600; }
-.user-info { display: flex; align-items: center; gap: 15px; }
+.user-info { display: flex; align-items: center; gap: 15px; flex-shrink: 0; }
 .user-avatar {
   width: 38px; height: 38px; border-radius: 50%;
   background: linear-gradient(135deg, #1a237e, #3949ab);
@@ -61,4 +72,36 @@ function handleLogout() {
   transition: all 0.3s;
 }
 .logout-btn:hover { border-color: #c62828; color: #c62828; }
+
+@media (max-width: 900px) {
+  .top-bar {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .menu-toggle {
+    display: flex;
+  }
+  .breadcrumb {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+  }
+  .user-info {
+    gap: 8px;
+  }
+  .user-name {
+    display: none;
+  }
+  .user-avatar {
+    width: 32px;
+    height: 32px;
+    font-size: 13px;
+  }
+  .logout-btn {
+    padding: 6px 9px;
+    font-size: 13px;
+  }
+}
 </style>

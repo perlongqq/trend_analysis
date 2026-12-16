@@ -79,10 +79,12 @@
               </div>
             </div>
           </div>
+          <div class="table-responsive">
           <table>
             <thead>
-              <tr><th style="width:36px" v-if="canManageData"><input type="checkbox" :checked="allSelected" @change="toggleAll"></th><th>品名</th><th>批号</th><th>报告书编号</th><th>报告日期</th><th>检验项目</th><th>单位</th><th>标准范围</th><th>结果</th><th v-if="canManageData">操作</th></tr>
-            </thead>
+              <tr>
+                <th style="width:36px" v-if="canManageData"><input type="checkbox" :checked="allSelected" @change="toggleAll"></th><th>品名</th><th>批号</th><th>报告书编号</th><th>报告日期</th><th>检验项目</th><th>单位</th><th>标准范围</th><th>结果</th><th v-if="canManageData">操作</th></tr>
+              </thead>
             <tbody>
               <tr v-for="row in pagedData" :key="row.id" :class="{ 'row-selected': selectedIds.has(row.id) }">
                 <td v-if="canManageData"><input type="checkbox" :checked="selectedIds.has(row.id)" @change="toggleRow(row.id)"></td>
@@ -104,6 +106,7 @@
               </tr>
             </tbody>
           </table>
+          </div>
           <div class="pagination">
             <div class="pagination-left">
               <div v-if="canManageData && selectedIds.size > 0" class="batch-inline">

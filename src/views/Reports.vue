@@ -98,6 +98,7 @@
               <span>条</span>
             </div>
           </div>
+          <div class="table-responsive">
           <table>
             <thead>
               <tr><th>文件名</th><th>报告类型</th><th>关联品种</th><th>批号</th><th>文件大小</th><th>上传时间</th><th>操作</th></tr>
@@ -126,6 +127,7 @@
               </tr>
             </tbody>
           </table>
+          </div>
           <div class="pagination" v-if="totalPages > 1">
             <span :class="{ disabled: currentPage <= 1 }" @click="goPage(currentPage - 1)">上一页</span>
             <span v-for="p in pageNumbers" :key="p" :class="{ active: p === currentPage }" @click="p !== '...' && goPage(p)">{{ p }}</span>
