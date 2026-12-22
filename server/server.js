@@ -2548,16 +2548,328 @@ function saveConfig(data) {
   fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), 'utf-8')
 }
 
+const AI_KEY_MASK = '******'
+
+function publicSettings(cfg) {
+  const safe = { ...cfg }
+  if (safe.aiApiKey) safe.aiApiKey = AI_KEY_MASK
+  return safe
+}
+
 app.get('/api/settings', requireAdmin, (req, res) => {
-  res.json({ success: true, data: loadConfig() })
+  res.json({ success: true, data: publicSettings(loadConfig()) })
 })
 
 app.put('/api/settings', requireAdmin, (req, res) => {
   try {
-    saveConfig(req.body)
+    const body = { ...(req.body || {}) }
+    // API Key 掩码表示不修改；显式清除时置空
+    if (body.aiApiKey === AI_KEY_MASK) delete body.aiApiKey
+    if (body.aiClearApiKey) {
+      delete body.aiClearApiKey
+      body.aiApiKey = ''
+    }
+    if (body.aiIntervalHours !== undefined) {
+      body.aiIntervalHours = String(Math.max(1, Number(body.aiIntervalHours) || 24))
+    }
+    if (body.aiEnabled !== undefined) {
+      body.aiEnabled = String(body.aiEnabled) === '1' ? '1' : '0'
+    }
+    const prev = loadConfig()
+    saveConfig(body)
+    const next = loadConfig()
+
+    // 维护周期校验的下次执行时间
+    if (next.aiEnabled === '1') {
+      const intervalHours = Math.max(1, Number(next.aiIntervalHours) || 24)
+      const intervalChanged = String(prev.aiIntervalHours ?? '') !== String(next.aiIntervalHours ?? '')
+      const nextAt = next.aiNextRunAt ? Date.parse(next.aiNextRunAt) : NaN
+      if (!Number.isFinite(nextAt) || intervalChanged) {
+        const lastAt = next.aiLastRunAt ? Date.parse(next.aiLastRunAt) : NaN
+        const candidate = Number.isFinite(lastAt)
+          ? lastAt + intervalHours * 3600 * 1000
+          : Date.now()
+        saveConfig({ aiNextRunAt: new Date(Math.max(Date.now(), candidate)).toISOString() })
+      }
+    }
     res.json({ success: true })
   } catch (error) {
     res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// ===== AI 接入与周期校验 =====
+
+let aiValidationRunning = false
+let aiSchedulerTimer = null
+let aiValidationTableReady = false
+let aiValidationTablePromise = null
+
+async function ensureAiValidationTable() {
+  if (aiValidationTableReady) return true
+  if (aiValidationTablePromise) return aiValidationTablePromise
+  aiValidationTablePromise = (async () => {
+    try {
+      await pool.execute(`CREATE TABLE IF NOT EXISTS ai_validation_runs (
+        id int NOT NULL AUTO_INCREMENT,
+        trigger_type varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'schedule',
+        status varchar(20) COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'running',
+        total int DEFAULT '0',
+        pass_count int DEFAULT '0',
+        fail_count int DEFAULT '0',
+        oot_count int DEFAULT '0',
+        ai_summary longtext COLLATE utf8mb4_unicode_ci,
+        ai_error text COLLATE utf8mb4_unicode_ci,
+        message varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+        started_at datetime DEFAULT NULL,
+        finished_at datetime DEFAULT NULL,
+        PRIMARY KEY (id),
+        KEY started_at (started_at)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`)
+      aiValidationTableReady = true
+      return true
+    } catch (e) {
+      console.error('Failed to ensure ai_validation_runs table:', e.message)
+      return false
+    } finally {
+      aiValidationTablePromise = null
+    }
+  })()
+  return aiValidationTablePromise
+}
+ensureAiValidationTable()
+
+function resolveAiConfig(cfg = {}) {
+  return {
+    baseUrl: String(cfg.aiBaseUrl || 'https://api.openai.com/v1').trim().replace(/\/+$/, ''),
+    apiKey: String(cfg.aiApiKey || '').trim(),
+    model: String(cfg.aiModel || 'gpt-4o-mini').trim()
+  }
+}
+
+// 调用兼容 OpenAI 协议的 /chat/completions 接口
+async function callAiChat(cfg, messages, { maxTokens = 800, temperature = 0.2, timeoutMs = 60000 } = {}) {
+  const { baseUrl, apiKey, model } = resolveAiConfig(cfg)
+  if (!apiKey) return { error: '未配置 API Key' }
+  if (!/^https?:\/\//i.test(baseUrl)) return { error: 'API 地址格式不正确，需以 http:// 或 https:// 开头' }
+  const endpoint = /\/chat\/completions$/i.test(baseUrl) ? baseUrl : `${baseUrl}/chat/completions`
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`
+      },
+      body: JSON.stringify({
+        model,
+        temperature,
+        max_tokens: maxTokens,
+        messages
+      }),
+      signal: controller.signal
+    })
+    const text = await resp.text()
+    if (!resp.ok) {
+      let detail = text
+      try {
+        const j = JSON.parse(text)
+        detail = j?.error?.message || j?.message || text
+      } catch {}
+      return { error: `AI 接口返回 ${resp.status}：${String(detail).slice(0, 400)}` }
+    }
+    let data
+    try { data = JSON.parse(text) } catch { return { error: 'AI 接口返回内容无法解析' } }
+    const content = data?.choices?.[0]?.message?.content
+    if (!content) return { error: 'AI 接口未返回有效内容' }
+    return { content: String(content) }
+  } catch (e) {
+    if (e.name === 'AbortError') return { error: 'AI 接口请求超时' }
+    return { error: `AI 接口请求失败：${e.message}` }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function buildAiReviewPrompt(stats, customPrompt) {
+  const parts = []
+  parts.push(`【校验统计】共 ${stats.totalRows} 条检验记录；合格 ${stats.passCount} 条；不合格 ${stats.failCount} 条；OOT ${stats.ootCount} 条（OOT 判定规则：${stats.ootRule}）。`)
+  if (stats.failSamples.length) {
+    parts.push('【不合格样例】')
+    for (const f of stats.failSamples) {
+      parts.push(`- ${f.drug || '未知品种'} / ${f.item || '未知项目'} / 批号 ${f.batch || '-'} / 报告日期 ${f.date || '-'} / 结果 ${f.result}${f.unit || ''} / 标准范围 ${f.range}`)
+    }
+  }
+  if (stats.ootSamples.length) {
+    parts.push('【OOT 样例】')
+    for (const o of stats.ootSamples) {
+      parts.push(`- ${o.drug || '未知品种'} / ${o.item || '未知项目'} / 批号 ${o.batch || '-'} / 报告日期 ${o.date || '-'} / 结果 ${o.value} / 控制限 ${o.lcl}~${o.ucl}`)
+    }
+  }
+  if (stats.groupSummaries.length) {
+    parts.push('【分组统计（品种 / 项目）】')
+    for (const g of stats.groupSummaries) {
+      parts.push(`- ${g.drug || '未知品种'} / ${g.item || '未知项目'}：样本数 ${g.count}，均值 ${g.mean}，标准差 ${g.sd}，控制限 ${g.lcl}~${g.ucl}`)
+    }
+  }
+  if (!stats.failSamples.length && !stats.ootSamples.length) {
+    parts.push('【异常样例】本次未发现不合格或 OOT 记录。')
+  }
+  if (customPrompt && String(customPrompt).trim()) {
+    parts.push(`【附加要求】${String(customPrompt).trim()}`)
+  }
+  return parts.join('\n')
+}
+
+async function requestAiReview(cfg, stats) {
+  const messages = [
+    {
+      role: 'system',
+      content: '你是药品检验实验室的数据审核专家。请根据给定的校验统计结果，用简体中文输出简洁的审核意见，包含：1) 数据整体质量判断；2) 主要风险点（不合格或 OOT 是否有集中趋势）；3) 建议的后续处理。不要编造未提供的数据，不要输出 Markdown 表格，控制在 500 字以内。'
+    },
+    { role: 'user', content: buildAiReviewPrompt(stats, cfg.aiPrompt) }
+  ]
+  const result = await callAiChat(cfg, messages, { maxTokens: 1200, temperature: 0.2, timeoutMs: 90000 })
+  if (result.error) return { error: result.error }
+  return { summary: result.content.slice(0, 20000) }
+}
+
+async function runAiValidation(triggerType = 'schedule') {
+  if (aiValidationRunning) return { success: false, message: '校验任务正在进行中' }
+  aiValidationRunning = true
+  let runId = null
+  try {
+    await ensureAiValidationTable()
+    try {
+      const [ins] = await pool.execute(
+        'INSERT INTO ai_validation_runs (trigger_type, status, started_at) VALUES (?, ?, NOW())',
+        [triggerType, 'running'])
+      runId = ins.insertId
+    } catch (e) {
+      console.error('Failed to create AI validation run record:', e.message)
+    }
+
+    const cfg = loadConfig()
+    try {
+      const stats = await runTestDataValidation({})
+      const review = await requestAiReview(cfg, stats)
+      const message = `校验完成：合格 ${stats.passCount} 条，不合格 ${stats.failCount} 条，OOT ${stats.ootCount} 条`
+      const status = review.error ? 'partial' : 'success'
+
+      if (runId) {
+        await pool.execute(
+          `UPDATE ai_validation_runs
+           SET status=?, total=?, pass_count=?, fail_count=?, oot_count=?, ai_summary=?, ai_error=?, message=?, finished_at=NOW()
+           WHERE id=?`,
+          [status, stats.totalRows, stats.passCount, stats.failCount, stats.ootCount,
+            review.summary || null, review.error || null, message, runId])
+      }
+
+      const intervalHours = Math.max(1, Number(cfg.aiIntervalHours) || 24)
+      saveConfig({
+        aiLastRunAt: new Date().toISOString(),
+        aiNextRunAt: new Date(Date.now() + intervalHours * 3600 * 1000).toISOString(),
+        aiLastStatus: status,
+        aiLastError: review.error || ''
+      })
+      return { success: true, message, status, aiError: review.error || null }
+    } catch (e) {
+      if (runId) {
+        await pool.execute(
+          `UPDATE ai_validation_runs SET status='failed', message=?, ai_error=?, finished_at=NOW() WHERE id=?`,
+          [String(e.message).slice(0, 500), String(e.message).slice(0, 1000), runId]
+        ).catch(() => {})
+      }
+      const intervalHours = Math.max(1, Number(cfg.aiIntervalHours) || 24)
+      saveConfig({
+        aiLastRunAt: new Date().toISOString(),
+        aiNextRunAt: new Date(Date.now() + intervalHours * 3600 * 1000).toISOString(),
+        aiLastStatus: 'failed',
+        aiLastError: String(e.message).slice(0, 500)
+      })
+      console.error('AI validation failed:', e.message)
+      return { success: false, message: e.message }
+    }
+  } finally {
+    aiValidationRunning = false
+  }
+}
+
+async function checkAiSchedule() {
+  try {
+    if (aiValidationRunning) return
+    const cfg = loadConfig()
+    if (String(cfg.aiEnabled) !== '1') return
+    const nextAt = cfg.aiNextRunAt ? Date.parse(cfg.aiNextRunAt) : NaN
+    if (Number.isFinite(nextAt) && Date.now() < nextAt) return
+    await runAiValidation('schedule')
+  } catch (e) {
+    console.error('AI schedule check failed:', e.message)
+  }
+}
+
+function startAiScheduler() {
+  if (aiSchedulerTimer) return
+  aiSchedulerTimer = setInterval(checkAiSchedule, 60 * 1000)
+  if (aiSchedulerTimer.unref) aiSchedulerTimer.unref()
+  const initial = setTimeout(checkAiSchedule, 15000)
+  if (initial.unref) initial.unref()
+}
+
+app.get('/api/ai/validation/status', requireAdmin, async (req, res) => {
+  const cfg = loadConfig()
+  let runs = []
+  try {
+    await ensureAiValidationTable()
+    const [rows] = await pool.execute('SELECT * FROM ai_validation_runs ORDER BY id DESC LIMIT 10')
+    runs = rows
+  } catch {}
+  res.json({
+    success: true,
+    data: {
+      enabled: String(cfg.aiEnabled ?? '0') === '1',
+      intervalHours: Math.max(1, Number(cfg.aiIntervalHours) || 24),
+      lastRunAt: cfg.aiLastRunAt || null,
+      nextRunAt: cfg.aiNextRunAt || null,
+      lastStatus: cfg.aiLastStatus || null,
+      lastError: cfg.aiLastError || '',
+      running: aiValidationRunning,
+      latest: runs[0] || null,
+      runs
+    }
+  })
+})
+
+app.post('/api/ai/validation/run', requireAdmin, async (req, res) => {
+  if (aiValidationRunning) {
+    return res.json({ success: false, message: '校验任务正在进行中，请稍后再试' })
+  }
+  runAiValidation('manual').catch((e) => console.error('Manual AI validation failed:', e.message))
+  res.json({ success: true, message: '已开始校验，请稍候查看结果' })
+})
+
+app.post('/api/ai/test', requireAdmin, async (req, res) => {
+  try {
+    const saved = loadConfig()
+    const body = req.body || {}
+    const key = (!body.aiApiKey || body.aiApiKey === AI_KEY_MASK)
+      ? (body.aiClearApiKey ? '' : saved.aiApiKey)
+      : body.aiApiKey
+    const cfg = {
+      aiBaseUrl: body.aiBaseUrl || saved.aiBaseUrl,
+      aiApiKey: key,
+      aiModel: body.aiModel || saved.aiModel
+    }
+    const result = await callAiChat(cfg, [
+      { role: 'system', content: '你是接口连通性测试助手。' },
+      { role: 'user', content: '请只回复：连接成功' }
+    ], { maxTokens: 32, temperature: 0, timeoutMs: 20000 })
+    if (result.error) return res.json({ success: false, message: result.error })
+    res.json({ success: true, message: '连接成功', data: { reply: result.content.slice(0, 100) } })
+  } catch (e) {
+    res.status(500).json({ success: false, message: e.message })
   }
 })
 
@@ -2909,103 +3221,176 @@ app.post('/api/init-database', async (req, res) => {
   }
 })
 
+// 执行检验数据校验（手动校验与 AI 周期校验共用）
+// 返回校验统计与异常样例，便于后续 AI 审核
+async function runTestDataValidation({ drugId, testItemId, year, onProgress } = {}) {
+  const notify = (patch) => {
+    if (typeof onProgress === 'function') {
+      try { onProgress(patch) } catch {}
+    }
+  }
+
+  let sql = `
+    SELECT td.id, td.drug_id, td.test_item_id, td.result, td.batch_number, td.report_date,
+           d.name AS drug_name, ti.name AS item_name,
+           COALESCE(ti_drug.lower_limit, ti.lower_limit) as lower_limit,
+           COALESCE(ti_drug.upper_limit, ti.upper_limit) as upper_limit,
+           COALESCE(ti_drug.unit, ti.unit) as unit
+    FROM test_data td
+    JOIN test_items ti ON td.test_item_id = ti.id
+    LEFT JOIN drugs d ON d.id = td.drug_id
+    LEFT JOIN test_items ti_drug ON ti_drug.name = ti.name AND ti_drug.drug_id = td.drug_id
+    WHERE 1=1
+  `
+  const params = []
+  if (drugId) { sql += ' AND td.drug_id = ?'; params.push(drugId) }
+  if (testItemId) { sql += ' AND td.test_item_id = ?'; params.push(testItemId) }
+  if (year) { sql += ' AND YEAR(td.report_date) = ?'; params.push(year) }
+  const [rows] = await pool.execute(sql, params)
+  const totalRows = Math.max(1, rows.length)
+  let processedRows = 0
+  notify({ total: totalRows, processed: 0, percent: 0 })
+
+  const failSamples = []
+  const ootSamples = []
+
+  // 1. 规格限校验（status：合格/不合格）
+  let passCount = 0, failCount = 0
+  for (const row of rows) {
+    processedRows++
+    notify({
+      processed: processedRows,
+      percent: Math.min(85, Math.round((processedRows / totalRows) * 85))
+    })
+    const rawVal = parseFloat(row.result)
+    if (isNaN(rawVal)) continue
+    const val = row.unit === '%' ? parseFloat((rawVal * 100).toFixed(10)) : rawVal
+    const lo = row.lower_limit !== '' && row.lower_limit !== null ? parseFloat(row.lower_limit) : null
+    const hi = row.upper_limit !== '' && row.upper_limit !== null ? parseFloat(row.upper_limit) : null
+    let status = 'pass'
+    if (lo !== null && val < lo) status = 'fail'
+    else if (hi !== null && val > hi) status = 'fail'
+    await pool.execute('UPDATE test_data SET status = ? WHERE id = ?', [status, row.id])
+    if (status === 'pass') {
+      passCount++
+    } else {
+      failCount++
+      if (failSamples.length < 30) {
+        failSamples.push({
+          drug: row.drug_name || '',
+          item: row.item_name || '',
+          batch: row.batch_number || '',
+          date: row.report_date || '',
+          result: row.result,
+          unit: row.unit || '',
+          range: `${lo === null ? '' : lo}~${hi === null ? '' : hi}`
+        })
+      }
+    }
+  }
+
+  // 2. OOT校验（按品种+项目分组，基于控制限判定）
+  const cfg = loadConfig()
+  const ootRule = cfg.ootRule || '3sd'
+  const groups = {}
+  for (const row of rows) {
+    const key = row.drug_id + '|' + row.test_item_id
+    if (!groups[key]) groups[key] = []
+    groups[key].push(row)
+  }
+  let ootCount = 0
+  const groupKeys = Object.keys(groups)
+  const totalGroups = Math.max(1, groupKeys.length)
+  let processedGroups = 0
+  const groupSummaries = []
+  for (const key of groupKeys) {
+    processedGroups++
+    notify({
+      percent: Math.min(99, 85 + Math.round((processedGroups / totalGroups) * 14))
+    })
+    const group = groups[key]
+    const hasUpper = group[0].upper_limit !== '' && group[0].upper_limit !== null
+    const hasLower = group[0].lower_limit !== '' && group[0].lower_limit !== null
+    const onlyUpper = hasUpper && !hasLower
+    const onlyLower = hasLower && !hasUpper
+    const vals = group.map(r => {
+      if (r.result === '未检出') return null
+      const n = parseFloat(r.result)
+      return isNaN(n) ? null : (r.unit === '%' ? parseFloat((n * 100).toFixed(10)) : n)
+    }).filter(v => v !== null)
+    if (vals.length < 2) continue
+    const sum = vals.reduce((a, b) => a + b, 0)
+    const mean = sum / vals.length
+    const sd = Math.sqrt(vals.reduce((s, v) => s + (v - mean) ** 2, 0) / (vals.length - 1))
+    let ucl, lcl
+    if (ootRule === '3sd') { ucl = mean + 3 * sd; lcl = mean - 3 * sd }
+    else if (ootRule === '2sd') { ucl = mean + 2 * sd; lcl = mean - 2 * sd }
+    else if (ootRule === 'westgard') { ucl = mean + 3 * sd; lcl = mean - 3 * sd }
+    else continue
+    if (groupSummaries.length < 40) {
+      groupSummaries.push({
+        drug: group[0].drug_name || '',
+        item: group[0].item_name || '',
+        count: vals.length,
+        mean: Number(mean.toFixed(4)),
+        sd: Number(sd.toFixed(4)),
+        ucl: Number(ucl.toFixed(4)),
+        lcl: Number(lcl.toFixed(4))
+      })
+    }
+    for (const row of group) {
+      const raw = row.result === '未检出' ? '0' : row.result
+      const n = parseFloat(raw)
+      if (isNaN(n)) continue
+      const v = row.unit === '%' ? parseFloat((n * 100).toFixed(10)) : n
+      const chkUcl = !onlyLower && v > ucl
+      const chkLcl = !onlyUpper && v < lcl
+      const isOot = chkUcl || chkLcl
+      if (isOot) {
+        ootCount++
+        if (ootSamples.length < 30) {
+          ootSamples.push({
+            drug: row.drug_name || '',
+            item: row.item_name || '',
+            batch: row.batch_number || '',
+            date: row.report_date || '',
+            value: v,
+            ucl: Number(ucl.toFixed(4)),
+            lcl: Number(lcl.toFixed(4))
+          })
+        }
+      }
+      await pool.execute('UPDATE test_data SET oot = ? WHERE id = ?', [isOot ? 1 : 0, row.id])
+    }
+  }
+
+  return {
+    totalRows: rows.length,
+    passCount,
+    failCount,
+    ootCount,
+    ootRule,
+    failSamples,
+    ootSamples,
+    groupSummaries
+  }
+}
+
 app.post('/api/test-data/validate', requireDataManager, async (req, res) => {
   const validationId = req.body && req.body.validationId ? String(req.body.validationId).slice(0, 100) : null
   try {
     pruneTaskProgress()
     setTaskProgress(validationId, { phase: 'validating', percent: 0, processed: 0, total: 0 })
     const { drugId, testItemId, year } = req.body || {}
-    let sql = `
-      SELECT td.id, td.drug_id, td.test_item_id, td.result,
-             COALESCE(ti_drug.lower_limit, ti.lower_limit) as lower_limit,
-             COALESCE(ti_drug.upper_limit, ti.upper_limit) as upper_limit,
-             COALESCE(ti_drug.unit, ti.unit) as unit
-      FROM test_data td
-      JOIN test_items ti ON td.test_item_id = ti.id
-      LEFT JOIN test_items ti_drug ON ti_drug.name = ti.name AND ti_drug.drug_id = td.drug_id
-      WHERE 1=1
-    `
-    const params = []
-    if (drugId) { sql += ' AND td.drug_id = ?'; params.push(drugId) }
-    if (testItemId) { sql += ' AND td.test_item_id = ?'; params.push(testItemId) }
-    if (year) { sql += ' AND YEAR(td.report_date) = ?'; params.push(year) }
-    const [rows] = await pool.execute(sql, params)
-    const totalRows = Math.max(1, rows.length)
-    let processedRows = 0
-    setTaskProgress(validationId, { total: totalRows, processed: 0, percent: 0 })
+    const stats = await runTestDataValidation({
+      drugId,
+      testItemId,
+      year,
+      onProgress: (patch) => setTaskProgress(validationId, patch)
+    })
 
-    // 1. 规格限校验（status：合格/不合格）
-    let passCount = 0, failCount = 0
-    for (const row of rows) {
-      processedRows++
-      setTaskProgress(validationId, {
-        processed: processedRows,
-        percent: Math.min(85, Math.round((processedRows / totalRows) * 85))
-      })
-      const rawVal = parseFloat(row.result)
-      if (isNaN(rawVal)) continue
-      const val = row.unit === '%' ? parseFloat((rawVal * 100).toFixed(10)) : rawVal
-      const lo = row.lower_limit !== '' && row.lower_limit !== null ? parseFloat(row.lower_limit) : null
-      const hi = row.upper_limit !== '' && row.upper_limit !== null ? parseFloat(row.upper_limit) : null
-      let status = 'pass'
-      if (lo !== null && val < lo) status = 'fail'
-      else if (hi !== null && val > hi) status = 'fail'
-      await pool.execute('UPDATE test_data SET status = ? WHERE id = ?', [status, row.id])
-      if (status === 'pass') { passCount++ } else { failCount++ }
-    }
-
-    // 2. OOT校验（按品种+项目分组，基于控制限判定）
-    const cfg = loadConfig()
-    const ootRule = cfg.ootRule || '3sd'
-    const groups = {}
-    for (const row of rows) {
-      const key = row.drug_id + '|' + row.test_item_id
-      if (!groups[key]) groups[key] = []
-      groups[key].push(row)
-    }
-    let ootCount = 0
-    const groupKeys = Object.keys(groups)
-    const totalGroups = Math.max(1, groupKeys.length)
-    let processedGroups = 0
-    for (const key of groupKeys) {
-      processedGroups++
-      setTaskProgress(validationId, {
-        percent: Math.min(99, 85 + Math.round((processedGroups / totalGroups) * 14))
-      })
-      const group = groups[key]
-      const hasUpper = group[0].upper_limit !== '' && group[0].upper_limit !== null
-      const hasLower = group[0].lower_limit !== '' && group[0].lower_limit !== null
-      const onlyUpper = hasUpper && !hasLower
-      const onlyLower = hasLower && !hasUpper
-      const vals = group.map(r => {
-        if (r.result === '未检出') return null
-        const n = parseFloat(r.result)
-        return isNaN(n) ? null : (r.unit === '%' ? parseFloat((n * 100).toFixed(10)) : n)
-      }).filter(v => v !== null)
-      if (vals.length < 2) continue
-      const sum = vals.reduce((a, b) => a + b, 0)
-      const mean = sum / vals.length
-      const sd = Math.sqrt(vals.reduce((s, v) => s + (v - mean) ** 2, 0) / (vals.length - 1))
-      let ucl, lcl
-      if (ootRule === '3sd') { ucl = mean + 3 * sd; lcl = mean - 3 * sd }
-      else if (ootRule === '2sd') { ucl = mean + 2 * sd; lcl = mean - 2 * sd }
-      else if (ootRule === 'westgard') { ucl = mean + 3 * sd; lcl = mean - 3 * sd }
-      else continue
-      for (const row of group) {
-        const raw = row.result === '未检出' ? '0' : row.result
-        const n = parseFloat(raw)
-        if (isNaN(n)) continue
-        const v = row.unit === '%' ? parseFloat((n * 100).toFixed(10)) : n
-        const chkUcl = !onlyLower && v > ucl
-        const chkLcl = !onlyUpper && v < lcl
-        const isOot = chkUcl || chkLcl
-        if (isOot) ootCount++
-        await pool.execute('UPDATE test_data SET oot = ? WHERE id = ?', [isOot ? 1 : 0, row.id])
-      }
-    }
-
-    const message = `校验完成：合格 ${passCount} 条，不合格 ${failCount} 条，OOT ${ootCount} 条`
-    setTaskProgress(validationId, { phase: 'done', percent: 100, processed: totalRows, total: totalRows, message })
+    const message = `校验完成：合格 ${stats.passCount} 条，不合格 ${stats.failCount} 条，OOT ${stats.ootCount} 条`
+    setTaskProgress(validationId, { phase: 'done', percent: 100, processed: stats.totalRows, total: stats.totalRows, message })
     res.json({ success: true, message })
   } catch (error) {
     setTaskProgress(validationId, { phase: 'error', message: error.message })
@@ -3260,3 +3645,6 @@ app.delete('/api/data/imports', requireDataManager, async (req, res) => {
     res.status(500).json({ success: false, message: error.message })
   }
 })
+
+// 启动 AI 周期校验调度（每分钟检查一次，按设置周期执行）
+startAiScheduler()

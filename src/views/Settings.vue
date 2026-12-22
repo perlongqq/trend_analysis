@@ -98,6 +98,91 @@
               <div class="info-row"><span>服务器时间</span><strong>{{ dbInfo.serverTime }}</strong></div>
             </div>
           </div>
+
+          <div class="setting-card full-width">
+            <div class="card-icon"><i class="fas fa-robot"></i></div>
+            <h3>AI 智能校验</h3>
+            <div class="card-body">
+              <p class="ai-hint">配置兼容 OpenAI 协议的 AI 接口后，系统会按设定周期自动校验「检验数据管理」中的数据，并生成审核意见。留空 API Key 时仍会执行本地规则校验。</p>
+
+              <div class="ai-form-grid">
+                <div class="field">
+                  <label>周期校验</label>
+                  <select v-model="aiConfig.enabled">
+                    <option value="1">开启</option>
+                    <option value="0">关闭</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label>校验周期</label>
+                  <div class="inline-field">
+                    <input type="number" min="1" step="1" v-model="aiConfig.intervalHours" placeholder="24">
+                    <span>小时</span>
+                  </div>
+                </div>
+                <div class="field">
+                  <label>API 地址（OpenAI 兼容）</label>
+                  <input type="text" v-model="aiConfig.baseUrl" placeholder="https://api.openai.com/v1">
+                </div>
+                <div class="field">
+                  <label>模型名称</label>
+                  <input type="text" v-model="aiConfig.model" placeholder="gpt-4o-mini">
+                </div>
+                <div class="field ai-key-field">
+                  <label>
+                    API Key
+                    <span class="key-state" :class="{ ok: aiConfig.hasKey }">{{ aiConfig.hasKey ? '已配置' : '未配置' }}</span>
+                  </label>
+                  <input type="password" v-model="aiConfig.apiKey" :placeholder="aiConfig.hasKey ? '已保存，留空则不修改' : 'sk-...'" autocomplete="new-password">
+                  <label class="clear-key" v-if="aiConfig.hasKey">
+                    <input type="checkbox" v-model="aiConfig.clearKey"> 清除已保存的密钥
+                  </label>
+                </div>
+                <div class="field ai-prompt-field">
+                  <label>审核提示词（可选）</label>
+                  <textarea v-model="aiConfig.prompt" rows="3" placeholder="例如：重点关注含量项目的趋势变化"></textarea>
+                </div>
+              </div>
+
+              <div class="ai-actions">
+                <button class="save-btn" @click="saveAi" :disabled="aiSaving">{{ aiSaving ? '保存中…' : '保存配置' }}</button>
+                <button class="tool-btn" @click="testAi" :disabled="aiTesting"><i class="fas fa-plug"></i> {{ aiTesting ? '测试中…' : '测试连接' }}</button>
+                <button class="tool-btn" @click="runAiNow" :disabled="aiRunning"><i class="fas fa-play"></i> {{ aiRunning ? '校验中…' : '立即校验' }}</button>
+                <span v-if="aiMessage" class="ai-message" :class="aiMessageOk ? 'ok' : 'err'">{{ aiMessage }}</span>
+              </div>
+
+              <div class="ai-status">
+                <div class="info-row"><span>运行状态</span><strong>{{ aiStatus.running ? '校验进行中…' : (aiStatus.enabled ? '已启用' : '未启用') }}</strong></div>
+                <div class="info-row"><span>上次校验</span><strong>{{ fmtTime(aiStatus.lastRunAt) }}</strong></div>
+                <div class="info-row"><span>下次校验</span><strong>{{ aiStatus.enabled ? fmtTime(aiStatus.nextRunAt) : '—' }}</strong></div>
+              </div>
+
+              <div class="ai-result" v-if="aiStatus.latest">
+                <div class="ai-result-head">
+                  <strong>最近一次结果</strong>
+                  <span class="ai-badge" :class="aiStatus.latest.status">{{ aiStatusLabel(aiStatus.latest.status) }}</span>
+                  <span class="ai-run-time">{{ fmtTime(aiStatus.latest.started_at) }} · {{ aiStatus.latest.trigger_type === 'manual' ? '手动' : '定时' }}</span>
+                </div>
+                <div class="ai-stats">
+                  <span>总数 <b>{{ aiStatus.latest.total || 0 }}</b></span>
+                  <span>合格 <b class="ok">{{ aiStatus.latest.pass_count || 0 }}</b></span>
+                  <span>不合格 <b class="err">{{ aiStatus.latest.fail_count || 0 }}</b></span>
+                  <span>OOT <b class="warn">{{ aiStatus.latest.oot_count || 0 }}</b></span>
+                </div>
+                <div class="ai-summary" v-if="aiStatus.latest.ai_summary">{{ aiStatus.latest.ai_summary }}</div>
+                <div class="ai-error" v-if="aiStatus.latest.ai_error">AI 审核未完成：{{ aiStatus.latest.ai_error }}</div>
+                <div class="ai-history" v-if="aiStatus.runs && aiStatus.runs.length > 1">
+                  <div class="ai-history-title">历史记录</div>
+                  <div class="ai-history-row" v-for="r in aiStatus.runs" :key="r.id">
+                    <span>{{ fmtTime(r.started_at) }}</span>
+                    <span>{{ r.trigger_type === 'manual' ? '手动' : '定时' }}</span>
+                    <span class="ai-badge" :class="r.status">{{ aiStatusLabel(r.status) }}</span>
+                    <span>合格 {{ r.pass_count || 0 }} / 不合格 {{ r.fail_count || 0 }} / OOT {{ r.oot_count || 0 }}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -108,7 +193,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
-import { authFetch } from '../utils/api.js'
+import { authFetch, fetchAiValidationStatus, runAiValidation, testAiConnection } from '../utils/api.js'
 import { getCurrentTimezone, setCurrentTimezone, COMMON_TIMEZONES } from '../utils/useTimezone.js'
 
 const lab = ref({
@@ -138,6 +223,180 @@ const timezoneValue = ref(getCurrentTimezone())
 const timezoneOptions = COMMON_TIMEZONES
 const localTime = ref('')
 let timer = null
+let aiPollTimer = null
+
+// === AI 接入配置 ===
+const aiConfig = ref({
+  enabled: '0',
+  intervalHours: 24,
+  baseUrl: 'https://api.openai.com/v1',
+  model: 'gpt-4o-mini',
+  apiKey: '',
+  prompt: '',
+  hasKey: false,
+  clearKey: false
+})
+const aiStatus = ref({
+  enabled: false,
+  running: false,
+  lastRunAt: null,
+  nextRunAt: null,
+  latest: null,
+  runs: []
+})
+const aiSaving = ref(false)
+const aiTesting = ref(false)
+const aiRunning = ref(false)
+const aiMessage = ref('')
+const aiMessageOk = ref(true)
+
+function fmtTime(value) {
+  if (!value) return '—'
+  const s = String(value)
+  // MySQL datetime 字符串按原样显示，避免时区二次换算
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/.test(s)) return s.slice(0, 19).replace('T', ' ')
+  const d = new Date(s)
+  return isNaN(d.getTime()) ? s : d.toLocaleString('zh-CN', { hour12: false })
+}
+
+function aiStatusLabel(status) {
+  return {
+    success: '已完成',
+    partial: '校验完成（AI 未完成）',
+    failed: '失败',
+    running: '进行中'
+  }[status] || status || '未知'
+}
+
+async function loadAiStatus() {
+  try {
+    const r = await fetchAiValidationStatus()
+    if (r.success && r.data) {
+      aiStatus.value = r.data
+      aiRunning.value = !!r.data.running
+    }
+  } catch {}
+}
+
+function stopAiPolling() {
+  if (aiPollTimer) {
+    clearInterval(aiPollTimer)
+    aiPollTimer = null
+  }
+}
+
+function startAiPolling() {
+  stopAiPolling()
+  let ticks = 0
+  aiPollTimer = setInterval(async () => {
+    ticks++
+    await loadAiStatus()
+    if (!aiStatus.value.running || ticks > 160) {
+      stopAiPolling()
+      aiRunning.value = false
+      const latest = aiStatus.value.latest
+      if (latest && latest.status === 'failed') {
+        aiMessage.value = '校验失败：' + (latest.message || '未知错误')
+        aiMessageOk.value = false
+      } else if (latest && latest.status === 'partial') {
+        aiMessage.value = '本地校验已完成，但 AI 审核未完成'
+        aiMessageOk.value = false
+      } else {
+        aiMessage.value = '校验已完成'
+        aiMessageOk.value = true
+      }
+    }
+  }, 2500)
+}
+
+async function saveAi() {
+  if (aiSaving.value) return
+  aiSaving.value = true
+  aiMessage.value = ''
+  try {
+    const payload = {
+      aiEnabled: aiConfig.value.enabled,
+      aiIntervalHours: Math.max(1, Number(aiConfig.value.intervalHours) || 24),
+      aiBaseUrl: aiConfig.value.baseUrl.trim(),
+      aiModel: aiConfig.value.model.trim(),
+      aiPrompt: aiConfig.value.prompt
+    }
+    if (aiConfig.value.clearKey) payload.aiClearApiKey = true
+    else if (aiConfig.value.apiKey.trim()) payload.aiApiKey = aiConfig.value.apiKey.trim()
+
+    const r = await authFetch('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    })
+    if (r.success) {
+      if (payload.aiClearApiKey) aiConfig.value.hasKey = false
+      else if (payload.aiApiKey) aiConfig.value.hasKey = true
+      aiConfig.value.apiKey = ''
+      aiConfig.value.clearKey = false
+      aiMessage.value = 'AI 配置已保存'
+      aiMessageOk.value = true
+      await loadAiStatus()
+    } else {
+      aiMessage.value = r.message || '保存失败'
+      aiMessageOk.value = false
+    }
+  } catch (e) {
+    aiMessage.value = '保存失败'
+    aiMessageOk.value = false
+  } finally {
+    aiSaving.value = false
+  }
+}
+
+async function testAi() {
+  if (aiTesting.value) return
+  aiTesting.value = true
+  aiMessage.value = ''
+  try {
+    const payload = {
+      aiBaseUrl: aiConfig.value.baseUrl.trim(),
+      aiModel: aiConfig.value.model.trim(),
+      aiClearApiKey: aiConfig.value.clearKey
+    }
+    if (aiConfig.value.apiKey.trim()) payload.aiApiKey = aiConfig.value.apiKey.trim()
+    const r = await testAiConnection(payload)
+    if (r.success) {
+      const reply = r.data && r.data.reply ? `：${r.data.reply}` : ''
+      aiMessage.value = `连接成功${reply}`
+      aiMessageOk.value = true
+    } else {
+      aiMessage.value = r.message || '连接失败'
+      aiMessageOk.value = false
+    }
+  } catch (e) {
+    aiMessage.value = '连接失败'
+    aiMessageOk.value = false
+  } finally {
+    aiTesting.value = false
+  }
+}
+
+async function runAiNow() {
+  if (aiRunning.value) return
+  aiMessage.value = ''
+  try {
+    const r = await runAiValidation()
+    if (!r.success) {
+      aiMessage.value = r.message || '启动失败'
+      aiMessageOk.value = false
+      await loadAiStatus()
+      return
+    }
+    aiRunning.value = true
+    aiMessage.value = '已开始校验，请稍候…'
+    aiMessageOk.value = true
+    startAiPolling()
+  } catch (e) {
+    aiMessage.value = '启动失败'
+    aiMessageOk.value = false
+  }
+}
 
 const timezoneLabel = computed(() => {
   const tz = timezoneOptions.find(t => t.value === timezoneValue.value)
@@ -185,14 +444,23 @@ onMounted(async () => {
         timezoneValue.value = r.data.timezone
         setCurrentTimezone(r.data.timezone)
       }
+      if (r.data.aiEnabled !== undefined) aiConfig.value.enabled = String(r.data.aiEnabled) === '1' ? '1' : '0'
+      if (r.data.aiIntervalHours) aiConfig.value.intervalHours = Number(r.data.aiIntervalHours) || 24
+      if (r.data.aiBaseUrl) aiConfig.value.baseUrl = r.data.aiBaseUrl
+      if (r.data.aiModel) aiConfig.value.model = r.data.aiModel
+      if (r.data.aiPrompt) aiConfig.value.prompt = r.data.aiPrompt
+      aiConfig.value.hasKey = !!r.data.aiApiKey
     }
   } catch {}
   updateLocalTime()
   timer = setInterval(updateLocalTime, 1000)
+  await loadAiStatus()
+  if (aiStatus.value.running) startAiPolling()
 })
 
 onUnmounted(() => {
   if (timer) clearInterval(timer)
+  stopAiPolling()
 })
 
 async function saveLab() { alert('实验室信息已保存') }
@@ -254,4 +522,53 @@ async function saveTimezone() {
 
 .save-btn { align-self: flex-start; padding: 8px 20px; border: none; border-radius: 8px; background: linear-gradient(135deg, var(--primary, #1a237e), var(--primary-light, #3949ab)); color: white; font-size: 13px; font-weight: 600; cursor: pointer; margin-top: 4px; }
 .save-btn:hover { opacity: 0.9; }
+.save-btn:disabled, .tool-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+
+/* ===== AI 智能校验 ===== */
+.setting-card.full-width { grid-column: 1 / -1; }
+.ai-hint { font-size: 12px; color: #90a4ae; line-height: 1.6; margin-top: -6px; }
+.ai-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.ai-prompt-field { grid-column: 1 / -1; }
+.ai-key-field .key-state { font-weight: 500; color: #ef6c00; margin-left: 6px; }
+.ai-key-field .key-state.ok { color: #2e7d32; }
+.clear-key { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #78909c; font-weight: 400; }
+.inline-field { display: flex; align-items: center; gap: 8px; }
+.inline-field input { flex: 1; min-width: 0; }
+.inline-field span { font-size: 12px; color: #78909c; }
+.field textarea {
+  padding: 8px 12px; border: 1px solid #e0e0e0; border-radius: 8px;
+  font-size: 13px; outline: none; resize: vertical; font-family: inherit;
+}
+.field textarea:focus { border-color: var(--primary, #1a237e); box-shadow: 0 0 0 3px rgba(26,35,126,0.08); }
+.ai-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.tool-btn {
+  padding: 8px 16px; border: 1px solid #e0e0e0; border-radius: 8px;
+  background: #fff; color: #546e7a; font-size: 13px; cursor: pointer;
+}
+.tool-btn:hover:not(:disabled) { border-color: var(--primary, #1a237e); color: var(--primary, #1a237e); }
+.ai-message { font-size: 12px; }
+.ai-message.ok { color: #2e7d32; }
+.ai-message.err { color: #c62828; }
+.ai-status { border-top: 1px solid #f0f0f0; padding-top: 10px; display: flex; flex-direction: column; gap: 2px; }
+.ai-result { margin-top: 4px; border: 1px solid #eceff1; border-radius: 12px; padding: 14px; background: #fafbfc; }
+.ai-result-head { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+.ai-run-time { margin-left: auto; font-size: 12px; color: #90a4ae; }
+.ai-badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #eceff1; color: #546e7a; }
+.ai-badge.success { background: #e8f5e9; color: #2e7d32; }
+.ai-badge.partial { background: #fff8e1; color: #ef6c00; }
+.ai-badge.failed { background: #ffebee; color: #c62828; }
+.ai-badge.running { background: #e3f2fd; color: #1565c0; }
+.ai-stats { display: flex; flex-wrap: wrap; gap: 16px; font-size: 13px; color: #607d8b; margin-bottom: 10px; }
+.ai-stats b { font-size: 15px; color: #37474f; }
+.ai-stats b.ok { color: #2e7d32; }
+.ai-stats b.err { color: #c62828; }
+.ai-stats b.warn { color: #ef6c00; }
+.ai-summary {
+  font-size: 13px; line-height: 1.7; color: #455a64; white-space: pre-wrap;
+  background: #fff; border: 1px solid #eceff1; border-radius: 10px; padding: 12px;
+}
+.ai-error { font-size: 12px; color: #c62828; margin-top: 8px; }
+.ai-history { margin-top: 12px; border-top: 1px dashed #e0e0e0; padding-top: 10px; }
+.ai-history-title { font-size: 12px; color: #78909c; font-weight: 600; margin-bottom: 6px; }
+.ai-history-row { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: #78909c; padding: 4px 0; }
 </style>

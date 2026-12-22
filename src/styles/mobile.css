@@ -106,6 +106,28 @@
     grid-template-columns: 1fr !important;
     gap: 14px !important;
   }
+  .ai-form-grid {
+    grid-template-columns: 1fr !important;
+    gap: 12px !important;
+  }
+  .ai-prompt-field {
+    grid-column: auto !important;
+  }
+  .ai-actions .save-btn,
+  .ai-actions .tool-btn {
+    flex: 1 1 auto;
+    justify-content: center;
+    text-align: center;
+  }
+  .ai-run-time {
+    margin-left: 0 !important;
+  }
+  .ai-result {
+    padding: 12px !important;
+  }
+  .ai-summary {
+    font-size: 12.5px !important;
+  }
   .stat-card, .alert-stat-card {
     padding: 12px !important;
     gap: 10px !important;

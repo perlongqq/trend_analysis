@@ -348,3 +348,16 @@ export function uploadQualityStandardFile(drugId, formData) {
 export function deleteQualityStandardFile(fileId) {
   return request(`/quality-standard/files/${fileId}`, { method: 'DELETE' })
 }
+
+// === AI 接入 / 周期校验 ===
+export function fetchAiValidationStatus() {
+  return request('/ai/validation/status')
+}
+
+export function runAiValidation() {
+  return request('/ai/validation/run', { method: 'POST' })
+}
+
+export function testAiConnection(data) {
+  return request('/ai/test', { method: 'POST', body: JSON.stringify(data) })
+}
