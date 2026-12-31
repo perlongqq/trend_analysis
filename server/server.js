@@ -16,7 +16,7 @@ const app = express()
 const PORT = 3001
 
 app.use(cors())
-app.use(express.json({ limit: '10mb' }))
+app.use(express.json({ limit: '30mb' }))
 
 const PUBLIC_ROUTES = ['/api/login', '/api/captcha', '/api/auth/check', '/api/init-database', '/api/db-config', '/api/db-test-connection', '/api/db-init-status', '/api/account-requests/register', '/api/account-requests/reset-password']
 
@@ -1225,34 +1225,171 @@ function buildLocalTrendSummary(data, reason) {
   ].join('\n')
 }
 
-async function requestTrendAiAnalysis(data, projectName) {
+let trendAiCacheTableReady = false
+let trendAiCacheTablePromise = null
+
+async function ensureTrendAiCacheTable() {
+  if (trendAiCacheTableReady) return true
+  if (trendAiCacheTablePromise) return trendAiCacheTablePromise
+  trendAiCacheTablePromise = (async () => {
+    try {
+      await pool.execute(`CREATE TABLE IF NOT EXISTS trend_ai_analyses (
+        id int NOT NULL AUTO_INCREMENT,
+        cache_key char(64) NOT NULL,
+        drug_id int DEFAULT NULL,
+        drug_name varchar(255) DEFAULT NULL,
+        project_name varchar(255) NOT NULL,
+        date_from varchar(20) DEFAULT NULL,
+        date_to varchar(20) DEFAULT NULL,
+        model varchar(120) DEFAULT NULL,
+        analysis mediumtext NOT NULL,
+        created_at datetime NOT NULL,
+        last_used_at datetime DEFAULT NULL,
+        PRIMARY KEY (id),
+        UNIQUE KEY uk_trend_ai_cache_key (cache_key),
+        KEY idx_trend_ai_cache_project (drug_id, project_name)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`)
+      trendAiCacheTableReady = true
+      return true
+    } catch (e) {
+      console.warn('ensureTrendAiCacheTable failed:', e.message)
+      return false
+    } finally {
+      trendAiCacheTablePromise = null
+    }
+  })()
+  return trendAiCacheTablePromise
+}
+
+async function getTrendAiCache(cacheKey) {
+  if (!cacheKey) return null
+  const ready = await ensureTrendAiCacheTable()
+  if (!ready) return null
+  try {
+    const [rows] = await pool.execute('SELECT * FROM trend_ai_analyses WHERE cache_key = ? LIMIT 1', [cacheKey])
+    if (!rows.length) return null
+    pool.execute('UPDATE trend_ai_analyses SET last_used_at = ? WHERE id = ?', [nowUTC(), rows[0].id]).catch(() => {})
+    return rows[0]
+  } catch (e) {
+    console.warn('getTrendAiCache failed:', e.message)
+    return null
+  }
+}
+
+async function saveTrendAiCache({ cacheKey, drugId, drugName, projectName, dateFrom, dateTo, model, analysis }) {
+  if (!cacheKey || !analysis) return
+  const ready = await ensureTrendAiCacheTable()
+  if (!ready) return
+  const now = nowUTC()
+  try {
+    await pool.execute(`INSERT INTO trend_ai_analyses
+      (cache_key, drug_id, drug_name, project_name, date_from, date_to, model, analysis, created_at, last_used_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        drug_id = VALUES(drug_id),
+        drug_name = VALUES(drug_name),
+        project_name = VALUES(project_name),
+        date_from = VALUES(date_from),
+        date_to = VALUES(date_to),
+        model = VALUES(model),
+        analysis = VALUES(analysis),
+        created_at = VALUES(created_at),
+        last_used_at = VALUES(last_used_at)`,
+      [cacheKey, drugId ?? null, drugName ?? null, projectName ?? '', dateFrom || null, dateTo || null, model || null, analysis, now, now])
+  } catch (e) {
+    console.warn('saveTrendAiCache failed:', e.message)
+  }
+}
+
+function formatAiCacheTime(value) {
+  if (!value) return new Date().toLocaleString('zh-CN', { hour12: false })
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value)) {
+    const d = new Date(value.replace(' ', 'T') + 'Z')
+    if (!isNaN(d.getTime())) return d.toLocaleString('zh-CN', { hour12: false })
+  }
+  const d = value instanceof Date ? value : new Date(value)
+  return isNaN(d.getTime()) ? String(value) : d.toLocaleString('zh-CN', { hour12: false })
+}
+
+const TREND_AI_SYSTEM_PROMPT = '你是药品检验实验室的质量趋势分析专家，擅长依据检验数据判断趋势、OOT 异常和质量风险。仅依据给定数据进行分析，不编造事实，用简体中文输出。'
+
+async function requestTrendAiAnalysis(data, projectName, context = {}) {
   const cfg = loadConfig()
   const { model } = resolveAiConfig(cfg)
   const generatedAt = new Date().toLocaleString('zh-CN', { hour12: false })
+  const userPrompt = buildTrendAnalysisPrompt(data, projectName)
+  const cacheKey = crypto.createHash('sha256')
+    .update(`${model}\n${TREND_AI_SYSTEM_PROMPT}\n${userPrompt}`)
+    .digest('hex')
+
+  // 相同品种、项目且分析输入数据一致时，复用服务器缓存的分析结果，避免重复消耗 token
+  const cached = await getTrendAiCache(cacheKey)
+  if (cached && cached.analysis) {
+    return {
+      analysis: cached.analysis,
+      error: '',
+      model: cached.model || model,
+      generatedAt: formatAiCacheTime(cached.created_at),
+      cached: true
+    }
+  }
+
   const messages = [
-    {
-      role: 'system',
-      content: '你是药品检验实验室的质量趋势分析专家，擅长依据检验数据判断趋势、OOT 异常和质量风险。仅依据给定数据进行分析，不编造事实，用简体中文输出。'
-    },
-    { role: 'user', content: buildTrendAnalysisPrompt(data, projectName) }
+    { role: 'system', content: TREND_AI_SYSTEM_PROMPT },
+    { role: 'user', content: userPrompt }
   ]
   try {
     const result = await callAiChat(cfg, messages, { maxTokens: 1600, temperature: 0.2, timeoutMs: 90000 })
     if (result.error) {
-      return { analysis: buildLocalTrendSummary(data, result.error), error: result.error, model, generatedAt }
+      return { analysis: buildLocalTrendSummary(data, result.error), error: result.error, model, generatedAt, cached: false }
     }
-    return { analysis: result.content.trim().slice(0, 20000), error: '', model, generatedAt }
+    const analysis = result.content.trim().slice(0, 20000)
+    await saveTrendAiCache({
+      cacheKey,
+      drugId: context.drugId,
+      drugName: context.drugName || data.drug?.name || '',
+      projectName,
+      dateFrom: context.dateFrom,
+      dateTo: context.dateTo,
+      model,
+      analysis
+    })
+    return { analysis, error: '', model, generatedAt, cached: false }
   } catch (e) {
     const reason = e.message || '请求异常'
-    return { analysis: buildLocalTrendSummary(data, reason), error: reason, model, generatedAt }
+    return { analysis: buildLocalTrendSummary(data, reason), error: reason, model, generatedAt, cached: false }
   }
 }
 
-async function buildTrendReportWorkbook({ data, projectName, ai, chartBuffer, ootRule }) {
-  const wb = new ExcelJS.Workbook()
-  wb.creator = '药品检验实验室趋势分析系统'
-  wb.created = new Date()
+function sanitizeSheetName(name, usedNames) {
+  let base = String(name || '未命名项目')
+    .replace(/[\\/*?:\[\]]/g, '_')
+    .replace(/^'+|'+$/g, '')
+    .trim()
+  if (!base) base = '未命名项目'
+  base = base.slice(0, 31)
+  let candidate = base
+  let seq = 2
+  while (usedNames.has(candidate.toLowerCase())) {
+    const suffix = `_${seq++}`
+    candidate = base.slice(0, 31 - suffix.length) + suffix
+  }
+  usedNames.add(candidate.toLowerCase())
+  return candidate
+}
 
+function decodeChartImage(image) {
+  if (typeof image !== 'string' || !image.trim()) return null
+  const base64 = image.trim().replace(/^data:image\/png;base64,/i, '')
+  if (!base64 || base64.length > 15 * 1024 * 1024) return null
+  try {
+    const buf = Buffer.from(base64, 'base64')
+    if (buf.length > 100) return buf
+  } catch {}
+  return null
+}
+
+function buildProjectWorksheet(wb, { sheetName, projectName, data, ai, chartBuffer }) {
   const COLORS = {
     primary: 'FF1A237E',
     light: 'FFE8EAF6',
@@ -1269,14 +1406,20 @@ async function buildTrendReportWorkbook({ data, projectName, ai, chartBuffer, oo
   const baseFont = { name: 'Microsoft YaHei', size: 10, color: { argb: COLORS.text } }
   const labelFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.labelBg } }
 
-  // ===== Sheet 1: 分析报告 =====
-  const ws = wb.addWorksheet('分析报告', { views: [{ showGridLines: false }] })
-  ws.columns = [{ width: 18 }, { width: 24 }, { width: 20 }, { width: 20 }, { width: 24 }, { width: 22 }]
+  // 传入的 ws 已按项目名命名，并已设置列宽
+  const ws = wb.getWorksheet(sheetName) || wb.addWorksheet(sheetName)
+
+  const borderRange = (row, fromCol, toCol) => {
+    for (let c = fromCol; c <= toCol; c++) ws.getCell(row, c).border = allBorders
+  }
+  const setRowValues = (rowNumber, values) => {
+    values.forEach((v, i) => { ws.getCell(rowNumber, i + 1).value = v })
+  }
 
   // 标题
-  ws.mergeCells('A1:F1')
+  ws.mergeCells('A1:I1')
   const titleCell = ws.getCell('A1')
-  titleCell.value = '药品检验趋势分析报告'
+  titleCell.value = `药品检验趋势分析报告 - ${projectName}`
   titleCell.font = { name: 'Microsoft YaHei', size: 18, bold: true, color: { argb: 'FFFFFFFF' } }
   titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.primary } }
   titleCell.alignment = { horizontal: 'center', vertical: 'middle' }
@@ -1296,45 +1439,46 @@ async function buildTrendReportWorkbook({ data, projectName, ai, chartBuffer, oo
   const firstDate = data.history.length ? data.history[0].testDate : ''
   const lastDate = data.history.length ? data.history[data.history.length - 1].testDate : ''
   const nowText = new Date().toLocaleString('zh-CN', { hour12: false })
+  const ootRuleLabel = data.ootRule === '3sd' ? '3σ 规则' : data.ootRule === '2sd' ? '2σ 规则' : data.ootRule === 'westgard' ? 'Westgard 规则' : (data.ootRule || '-')
 
   function putPair(row, label1, value1, label2, value2) {
     ws.getCell(row, 1).value = label1
-    ws.mergeCells(row, 2, row, 3)
+    ws.mergeCells(row, 2, row, 4)
     ws.getCell(row, 2).value = value1
-    ws.getCell(row, 4).value = label2
-    ws.mergeCells(row, 5, row, 6)
-    ws.getCell(row, 5).value = value2
-    for (const col of [1, 2, 4, 5]) {
+    ws.getCell(row, 5).value = label2
+    ws.mergeCells(row, 6, row, 9)
+    ws.getCell(row, 6).value = value2
+    for (const col of [1, 2, 5, 6]) {
       const c = ws.getCell(row, col)
-      c.font = { ...baseFont, bold: col === 1 || col === 4 }
+      c.font = { ...baseFont, bold: col === 1 || col === 5 }
       c.alignment = { vertical: 'middle', wrapText: true }
-      c.border = allBorders
-      if (col === 1 || col === 4) c.fill = labelFill
+      if (col === 1 || col === 5) c.fill = labelFill
     }
+    borderRange(row, 1, 9)
     ws.getRow(row).height = 21
   }
 
   function putWide(row, label, value) {
     ws.getCell(row, 1).value = label
-    ws.mergeCells(row, 2, row, 6)
+    ws.mergeCells(row, 2, row, 9)
     ws.getCell(row, 2).value = value
     ws.getCell(row, 1).font = { ...baseFont, bold: true }
     ws.getCell(row, 1).fill = labelFill
     ws.getCell(row, 1).alignment = { vertical: 'middle' }
-    ws.getCell(row, 1).border = allBorders
     ws.getCell(row, 2).font = baseFont
     ws.getCell(row, 2).alignment = { vertical: 'middle', wrapText: true }
-    ws.getCell(row, 2).border = allBorders
+    borderRange(row, 1, 9)
     ws.getRow(row).height = 21
   }
 
   function putSection(row, text) {
-    ws.mergeCells(row, 1, row, 6)
+    ws.mergeCells(row, 1, row, 9)
     const c = ws.getCell(row, 1)
     c.value = text
     c.font = { name: 'Microsoft YaHei', size: 12, bold: true, color: { argb: COLORS.primary } }
     c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.light } }
     c.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 }
+    borderRange(row, 1, 9)
     ws.getRow(row).height = 26
   }
 
@@ -1351,7 +1495,7 @@ async function buildTrendReportWorkbook({ data, projectName, ai, chartBuffer, oo
   putPair(row, '变异系数 (CV)', s.cv === '-' ? '-' : `${s.cv} %`, '样本数', String(s.count)); row++
   putPair(row, '最小值', fmtVal(s.min), '最大值', fmtVal(s.max)); row++
   putPair(row, '下限', data.lowerLimit !== null && data.lowerLimit !== '' ? `${data.lowerLimit}${u}` : '-', '上限', data.upperLimit !== null && data.upperLimit !== '' ? `${data.upperLimit}${u}` : '-'); row++
-  putPair(row, '中限', mid !== null ? `${mid}${u}` : '-', 'OOT 判定规则', ootRule === '3sd' ? '3σ 规则' : ootRule === '2sd' ? '2σ 规则' : ootRule === 'westgard' ? 'Westgard 规则' : (ootRule || '-')); row++
+  putPair(row, '中限', mid !== null ? `${mid}${u}` : '-', 'OOT 判定规则', ootRuleLabel); row++
   if (cl) {
     const ucl = cl.ucl3 !== null ? cl.ucl3 : cl.ucl2
     const lcl = cl.lcl3 !== null ? cl.lcl3 : cl.lcl2
@@ -1378,60 +1522,57 @@ async function buildTrendReportWorkbook({ data, projectName, ai, chartBuffer, oo
     // 图片约占 15 行，预留空间避免与下方内容重叠
     row = imageStartRow + 17
   } else {
-    ws.mergeCells(row, 1, row, 6)
+    ws.mergeCells(row, 1, row, 9)
     const c = ws.getCell(row, 1)
     c.value = '数据点不足或该项目无标准限值，未生成趋势图。'
     c.font = { ...baseFont, color: { argb: COLORS.muted } }
     c.alignment = { vertical: 'middle', indent: 1 }
+    borderRange(row, 1, 9)
     ws.getRow(row).height = 24
     row++
   }
 
   // AI 分析
   putSection(row, '三、AI 数据分析'); row++
-  const aiMeta = `AI 模型：${ai.model || '-'}　生成时间：${ai.generatedAt || '-'}${ai.error ? '　（AI 调用失败，以下为本地统计摘要）' : ''}`
-  ws.mergeCells(row, 1, row, 6)
+  const aiMeta = `AI 模型：${ai.model || '-'}　生成时间：${ai.generatedAt || '-'}${ai.error ? '　（AI 调用失败，以下为本地统计摘要）' : ''}${ai.cached ? '　（已复用服务器缓存结果）' : ''}`
+  ws.mergeCells(row, 1, row, 9)
   const metaCell = ws.getCell(row, 1)
   metaCell.value = aiMeta
   metaCell.font = { ...baseFont, size: 9, color: { argb: COLORS.muted } }
   metaCell.alignment = { vertical: 'middle', wrapText: true, indent: 1 }
+  borderRange(row, 1, 9)
   ws.getRow(row).height = 20
   row++
 
   const aiText = ai.analysis || ''
-  ws.mergeCells(row, 1, row, 6)
+  ws.mergeCells(row, 1, row, 9)
   const aiCell = ws.getCell(row, 1)
   aiCell.value = aiText
   aiCell.font = { ...baseFont, size: 11 }
   aiCell.alignment = { vertical: 'top', horizontal: 'left', wrapText: true, indent: 1 }
   const aiLines = String(aiText).split(/\r?\n/)
-  const estLines = aiLines.reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 42)), 0)
-  ws.getRow(row).height = Math.min(360, Math.max(80, estLines * 17))
-  // 给 AI 文本区域加边框需要逐行处理，这里用合并单元格区域边框模拟
-  ws.getCell(row, 1).border = allBorders
+  const estLines = aiLines.reduce((sum, line) => sum + Math.max(1, Math.ceil(Array.from(line).length / 52)), 0)
+  ws.getRow(row).height = Math.min(450, Math.max(80, estLines * 17))
+  borderRange(row, 1, 9)
   row++
 
+  // 明细表
   putSection(row, '四、检验数据明细'); row++
-  ws.mergeCells(row, 1, row, 6)
-  const noteCell = ws.getCell(row, 1)
-  noteCell.value = `共 ${data.history.length} 条数据，完整明细与 OOT/不合格标记见「检验数据明细」工作表。`
-  noteCell.font = { ...baseFont, color: { argb: COLORS.muted } }
-  noteCell.alignment = { vertical: 'middle', indent: 1 }
-  ws.getRow(row).height = 22
-
-  // ===== Sheet 2: 检验数据明细 =====
-  const ws2 = wb.addWorksheet('检验数据明细', { views: [{ state: 'frozen', ySplit: 1 }] })
-  ws2.columns = [{ width: 7 }, { width: 20 }, { width: 14 }, { width: 16 }, { width: 20 }, { width: 12 }, { width: 14 }, { width: 12 }, { width: 10 }]
-  const headerRow = ws2.addRow(['序号', '批号', '报告日期', '检验结果', '标准范围', '偏差', '数据上传者', '状态', 'OOT'])
-  headerRow.height = 24
-  headerRow.eachCell((cell) => {
+  const headerRowNumber = row
+  setRowValues(headerRowNumber, ['序号', '批号', '报告日期', '检验结果', '标准范围', '偏差', '数据上传者', '状态', 'OOT'])
+  ws.getRow(headerRowNumber).height = 24
+  for (let c = 1; c <= 9; c++) {
+    const cell = ws.getCell(headerRowNumber, c)
     cell.font = { name: 'Microsoft YaHei', size: 10, bold: true, color: { argb: 'FFFFFFFF' } }
     cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.primary } }
     cell.alignment = { horizontal: 'center', vertical: 'middle' }
     cell.border = allBorders
-  })
+  }
+  row++
+
   data.history.forEach((h, i) => {
-    const r = ws2.addRow([
+    const r = row + i
+    setRowValues(r, [
       i + 1,
       h.batch || '',
       h.testDate || '',
@@ -1442,20 +1583,21 @@ async function buildTrendReportWorkbook({ data, projectName, ai, chartBuffer, oo
       h.statusText || '',
       h.oot ? 'OOT' : ''
     ])
-    r.height = 19
-    r.eachCell((cell) => {
+    ws.getRow(r).height = 19
+    for (let c = 1; c <= 9; c++) {
+      const cell = ws.getCell(r, c)
       cell.font = { ...baseFont }
       cell.border = allBorders
       cell.alignment = { vertical: 'middle', wrapText: true }
-    })
-    r.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' }
-    r.getCell(3).alignment = { horizontal: 'center', vertical: 'middle' }
-    const statusCell = r.getCell(8)
+    }
+    ws.getCell(r, 1).alignment = { horizontal: 'center', vertical: 'middle' }
+    ws.getCell(r, 3).alignment = { horizontal: 'center', vertical: 'middle' }
+    const statusCell = ws.getCell(r, 8)
     statusCell.alignment = { horizontal: 'center', vertical: 'middle' }
     if (h.statusText === '不合格') statusCell.font = { ...baseFont, bold: true, color: { argb: COLORS.fail } }
     else if (h.statusText === '预警') statusCell.font = { ...baseFont, bold: true, color: { argb: COLORS.warn } }
     else statusCell.font = { ...baseFont, color: { argb: COLORS.ok } }
-    const ootCell = r.getCell(9)
+    const ootCell = ws.getCell(r, 9)
     ootCell.alignment = { horizontal: 'center', vertical: 'middle' }
     if (h.oot) {
       ootCell.value = 'OOT'
@@ -1463,75 +1605,130 @@ async function buildTrendReportWorkbook({ data, projectName, ai, chartBuffer, oo
       ootCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFEBEE' } }
     }
   })
-  ws2.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: 9 } }
 
-  // ===== Sheet 3: AI 数据分析全文 =====
-  const ws3 = wb.addWorksheet('AI 数据分析')
-  ws3.columns = [{ width: 110 }]
-  ws3.mergeCells('A1:A1')
-  const t3 = ws3.getCell('A1')
-  t3.value = 'AI 数据分析'
-  t3.font = { name: 'Microsoft YaHei', size: 14, bold: true, color: { argb: 'FFFFFFFF' } }
-  t3.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.primary } }
-  t3.alignment = { horizontal: 'center', vertical: 'middle' }
-  ws3.getRow(1).height = 28
-  const m3 = ws3.getCell('A2')
-  m3.value = aiMeta
-  m3.font = { ...baseFont, size: 9, color: { argb: COLORS.muted } }
-  m3.alignment = { vertical: 'middle', wrapText: true }
-  ws3.getRow(2).height = 20
-  ws3.views = [{ state: 'frozen', ySplit: 2 }]
-  for (const line of aiLines) {
-    const r = ws3.addRow([line])
-    r.height = Math.max(18, Math.ceil(Math.max(1, line.length) / 52) * 17)
-    const c = r.getCell(1)
-    c.font = { ...baseFont, size: 11 }
-    c.alignment = { vertical: 'top', horizontal: 'left', wrapText: true }
+  const lastRow = row + Math.max(0, data.history.length - 1)
+  if (data.history.length > 0) {
+    ws.autoFilter = { from: { row: headerRowNumber, column: 1 }, to: { row: lastRow, column: 9 } }
+  }
+  ws.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 }
+}
+
+async function buildTrendReportWorkbook({ projects }) {
+  const wb = new ExcelJS.Workbook()
+  wb.creator = '药品检验实验室趋势分析系统'
+  wb.created = new Date()
+
+  const usedNames = new Set()
+  for (const project of projects) {
+    const sheetName = sanitizeSheetName(project.projectName, usedNames)
+    const ws = wb.addWorksheet(sheetName, { views: [{ showGridLines: false }] })
+    ws.columns = [
+      { width: 12 }, { width: 18 }, { width: 12 }, { width: 14 }, { width: 12 },
+      { width: 18 }, { width: 14 }, { width: 10 }, { width: 10 }
+    ]
+    buildProjectWorksheet(wb, {
+      sheetName,
+      projectName: project.projectName,
+      data: project.data,
+      ai: project.ai,
+      chartBuffer: project.chartBuffer
+    })
   }
 
   const out = await wb.xlsx.writeBuffer()
   return Buffer.from(out)
 }
 
+async function mapWithConcurrency(items, limit, fn) {
+  const results = new Array(items.length)
+  let nextIndex = 0
+  const workerCount = Math.min(limit, items.length)
+  async function worker() {
+    while (true) {
+      const i = nextIndex++
+      if (i >= items.length) return
+      results[i] = await fn(items[i], i)
+    }
+  }
+  await Promise.all(Array.from({ length: workerCount }, () => worker()))
+  return results
+}
 
-// 导出趋势分析 Excel 报告（含趋势图、数据明细、AI 分析）
+async function listDrugProjects({ drugId, drugName }) {
+  let drugs = []
+  if (drugId) {
+    const [rows] = await pool.execute('SELECT * FROM drugs WHERE id = ?', [drugId])
+    drugs = rows
+  } else if (drugName) {
+    const [rows] = await pool.execute('SELECT * FROM drugs WHERE name = ? ORDER BY id DESC', [drugName])
+    drugs = rows
+  }
+  if (!drugs.length) return { success: false, message: '品种不存在' }
+
+  for (const drug of drugs) {
+    // 仅保留可做数值趋势分析的项目，排除性状、鉴别等纯定性项目
+    const [itemRows] = await pool.execute(`
+      SELECT ti.name, MIN(ti.id) AS first_id,
+             SUM(CASE WHEN td.result = '未检出'
+                       OR td.result REGEXP '^[[:space:]]*[-+]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][-+]?[0-9]+)?$'
+                      THEN 1 ELSE 0 END) AS numeric_count
+      FROM test_data td
+      JOIN test_items ti ON ti.id = td.test_item_id
+      WHERE td.drug_id = ?
+      GROUP BY ti.name
+      HAVING numeric_count > 0
+      ORDER BY first_id ASC
+    `, [drug.id])
+    if (itemRows.length) {
+      return { success: true, drug, projects: itemRows.map(r => r.name) }
+    }
+  }
+  return { success: false, message: '该品种暂无可导出的检验项目数据' }
+}
+
+// 导出趋势分析 Excel 报告（该品种所有项目各占一个工作表，含趋势图与 AI 分析）
 app.post('/api/analysis/export', async (req, res) => {
   try {
-    const { drugId, drugName, projectName, dateFrom, dateTo, chartImage } = req.body || {}
-    if (!projectName) return res.status(400).json({ success: false, message: '缺少检验项目名称' })
+    const { drugId, drugName, dateFrom, dateTo, chartImages, chartImage, projectName: legacyProjectName } = req.body || {}
+    const resolved = await listDrugProjects({ drugId, drugName })
+    if (!resolved.success) return res.status(400).json({ success: false, message: resolved.message })
 
-    const result = await computeAnalysisData({ drugId, drugName, projectName, dateFrom, dateTo })
-    if (!result.success) return res.status(400).json({ success: false, message: result.message })
-
-    const data = result.data
-    let chartBuffer = null
-    if (typeof chartImage === 'string' && chartImage.trim()) {
-      const base64 = chartImage.trim().replace(/^data:image\/png;base64,/i, '')
-      if (base64.length <= 8 * 1024 * 1024) {
-        try {
-          const buf = Buffer.from(base64, 'base64')
-          if (buf.length > 100) chartBuffer = buf
-        } catch {}
-      }
+    const { drug, projects: projectNames } = resolved
+    const imageMap = (chartImages && typeof chartImages === 'object' && !Array.isArray(chartImages)) ? { ...chartImages } : {}
+    if (typeof chartImage === 'string' && legacyProjectName && !imageMap[legacyProjectName]) {
+      imageMap[legacyProjectName] = chartImage
     }
 
-    const ai = await requestTrendAiAnalysis(data, projectName)
-    const buffer = await buildTrendReportWorkbook({
-      data,
-      projectName,
-      ai,
-      chartBuffer,
-      ootRule: data.ootRule
+    const results = await mapWithConcurrency(projectNames, 3, async (projectName) => {
+      const result = await computeAnalysisData({ drugId: drug.id, projectName, dateFrom, dateTo })
+      const data = result.success
+        ? result.data
+        : {
+            drug: { name: drug.name, category: drug.category, type: drug.type, approval_number: drug.approval_number, spec: drug.spec, manufacturer: drug.manufacturer },
+            stats: { mean: '-', sd: '-', cv: '-', min: '-', max: '-', count: 0 },
+            history: [],
+            lowerLimit: null,
+            upperLimit: null,
+            unit: '',
+            controlLimits: null,
+            ootRule: loadConfig().ootRule || '3sd'
+          }
+      const chartBuffer = decodeChartImage(imageMap[projectName])
+      const ai = await requestTrendAiAnalysis(data, projectName, { drugId: drug.id, drugName: drug.name, dateFrom, dateTo })
+      if (ai.error) console.warn(`Trend export AI fallback [${drug.name}/${projectName}]:`, ai.error)
+      return { projectName, data, ai, chartBuffer }
     })
 
-    const safeName = String(data.drug.name || '趋势分析').replace(/[\\/:*?"<>|]/g, '_')
-    const safeProject = String(projectName || '').replace(/[\\/:*?"<>|]/g, '_')
-    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '')
-    const fileName = `趋势分析报告_${safeName}_${safeProject}_${stamp}.xlsx`
+    const buffer = await buildTrendReportWorkbook({ projects: results })
+
+    const safeName = String(drug.name || '趋势分析').replace(/[\\/:*?"<>|]/g, '_').trim() || '趋势分析'
+    const now = new Date()
+    const dateStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
+    const fileName = `${safeName}-${dateStr}.xlsx`
     const encoded = encodeURIComponent(fileName)
 
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-    res.setHeader('Content-Disposition', `attachment; filename="trend_report_${stamp}.xlsx"; filename*=UTF-8''${encoded}`)
+    res.setHeader('Content-Disposition', `attachment; filename="trend_report_${dateStr}.xlsx"; filename*=UTF-8''${encoded}`)
     res.setHeader('Content-Length', buffer.length)
     res.send(buffer)
   } catch (error) {

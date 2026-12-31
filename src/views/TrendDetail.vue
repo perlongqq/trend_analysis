@@ -20,7 +20,7 @@
           </div>
           <div class="drug-actions">
             <button class="btn btn-outline" @click="goBack"><i class="fas fa-arrow-left"></i> 返回</button>
-            <button class="btn btn-outline" @click="exportReport" :disabled="exporting"><i class="fas fa-file-export"></i> {{ exporting ? '生成中…' : '导出' }}</button>
+            <button class="btn btn-outline" @click="exportReport" :disabled="exporting" title="导出该品种所有数值项目的 Excel 分析报告（定性项目不参与分析）"><i class="fas fa-file-export"></i> {{ exporting ? '生成中…' : '导出' }}</button>
           </div>
         </div>
 
@@ -101,7 +101,7 @@
         <div class="data-table-card">
           <div class="data-table-header">
             <h3><i class="fas fa-table"></i> {{ activeTab }}历史数据明细</h3>
-            <button class="btn btn-outline" style="padding:7px 14px;font-size:12px" @click="exportData" :disabled="exporting"><i class="fas fa-download"></i> {{ exporting ? '生成中…' : '导出' }}</button>
+            <button class="btn btn-outline" style="padding:7px 14px;font-size:12px" @click="exportData" :disabled="exporting" title="导出该品种所有数值项目的 Excel 分析报告（定性项目不参与分析）"><i class="fas fa-download"></i> {{ exporting ? '生成中…' : '导出' }}</button>
           </div>
           <div class="table-responsive">
           <table>
@@ -150,6 +150,7 @@ import TopBar from '../components/TopBar.vue'
 import BatchDataModal from '../components/BatchDataModal.vue'
 import LoadingOverlay from '../components/LoadingOverlay.vue'
 import { fetchAnalysis, authFetch, exportTrendReport } from '../utils/api.js'
+import { buildTrendChartImage } from '../utils/trendChart.js'
 
 const router = useRouter()
 const route = useRoute()
@@ -420,69 +421,61 @@ function triggerDownload(blob, fileName) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-// 将页面上的趋势图 SVG 渲染为 PNG（白底、1200×400）
-function captureChartImage() {
-  return new Promise((resolve) => {
-    try {
-      const svgEl = document.querySelector('.chart-section svg')
-      if (!svgEl) return resolve(null)
-      const clone = svgEl.cloneNode(true)
-      clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
-      clone.setAttribute('width', '1200')
-      clone.setAttribute('height', '400')
-      clone.removeAttribute('style')
-      const xml = new XMLSerializer().serializeToString(clone)
-      const svgUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml)
-      const img = new Image()
-      img.onload = () => {
-        try {
-          const canvas = document.createElement('canvas')
-          canvas.width = 1200
-          canvas.height = 400
-          const ctx = canvas.getContext('2d')
-          ctx.fillStyle = '#ffffff'
-          ctx.fillRect(0, 0, canvas.width, canvas.height)
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-          resolve(canvas.toDataURL('image/png'))
-        } catch (e) {
-          console.warn('趋势图渲染失败:', e)
-          resolve(null)
-        }
-      }
-      img.onerror = () => resolve(null)
-      img.src = svgUrl
-    } catch (e) {
-      console.warn('趋势图截图失败:', e)
-      resolve(null)
+// 并发生成各项目趋势图图片（限制并发数，避免瞬时请求过多）
+async function mapWithLimit(items, limit, worker) {
+  const results = new Array(items.length)
+  let nextIndex = 0
+  async function run() {
+    while (true) {
+      const i = nextIndex++
+      if (i >= items.length) return
+      results[i] = await worker(items[i], i)
     }
-  })
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => run()))
+  return results
 }
 
 async function exportReport() {
   if (exporting.value) return
-  const projectName = activeTab.value
-  if (!projectName) {
-    alert('请先选择检验项目')
+  const projectNames = [...projectTabs.value]
+  if (!projectNames.length) {
+    alert('未找到该品种的检验项目')
     return
   }
   exporting.value = true
   try {
     await withPageLoading(async () => {
-      const chartImage = await captureChartImage()
       const drugId = route.query.drugId
       const drugName = route.query.drug
+      const chartImages = {}
+      await mapWithLimit(projectNames, 4, async (name) => {
+        try {
+          const res = await fetchAnalysis(
+            { drugId, drugName },
+            name,
+            dateFrom.value || undefined,
+            dateTo.value || undefined
+          )
+          if (res.success && res.data) {
+            const image = await buildTrendChartImage(res.data)
+            if (image) chartImages[name] = image
+          }
+        } catch (e) {
+          console.warn(`生成项目「${name}」趋势图失败:`, e)
+        }
+      })
       const { blob, fileName } = await exportTrendReport({
         drugId,
         drugName,
-        projectName,
         dateFrom: dateFrom.value || undefined,
         dateTo: dateTo.value || undefined,
-        chartImage
+        chartImages
       })
       triggerDownload(blob, fileName)
     }, {
       title: '正在生成趋势分析报告',
-      subtitle: '正在绘制趋势图并调用 AI 进行数据分析，请稍候…',
+      subtitle: '正在生成各数值项目趋势图并调用 AI 进行分析（性状、鉴别等定性项目不参与），项目较多时可能需要数分钟，请稍候…',
       indeterminate: true
     })
   } catch (e) {
