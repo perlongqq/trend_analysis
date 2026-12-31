@@ -2572,6 +2572,9 @@ app.put('/api/settings', requireAdmin, (req, res) => {
     if (body.aiIntervalHours !== undefined) {
       body.aiIntervalHours = String(Math.max(1, Number(body.aiIntervalHours) || 24))
     }
+    if (body.aiBatchSize !== undefined) {
+      body.aiBatchSize = String(Math.max(1, Math.min(100000, Math.round(Number(body.aiBatchSize) || 2000))))
+    }
     if (body.aiEnabled !== undefined) {
       body.aiEnabled = String(body.aiEnabled) === '1' ? '1' : '0'
     }
@@ -2617,7 +2620,11 @@ async function ensureAiValidationTable() {
         total int DEFAULT '0',
         pass_count int DEFAULT '0',
         fail_count int DEFAULT '0',
+        qualitative_count int DEFAULT '0',
         oot_count int DEFAULT '0',
+        validated_after int DEFAULT '0',
+        dataset_total int DEFAULT '0',
+        remaining_count int DEFAULT '0',
         ai_summary longtext COLLATE utf8mb4_unicode_ci,
         ai_error text COLLATE utf8mb4_unicode_ci,
         message varchar(500) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
@@ -2626,6 +2633,15 @@ async function ensureAiValidationTable() {
         PRIMARY KEY (id),
         KEY started_at (started_at)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`)
+      // 兼容已有旧表：补充分批校验相关列
+      for (const ddl of [
+        "ALTER TABLE ai_validation_runs ADD COLUMN qualitative_count int DEFAULT '0'",
+        "ALTER TABLE ai_validation_runs ADD COLUMN validated_after int DEFAULT '0'",
+        "ALTER TABLE ai_validation_runs ADD COLUMN dataset_total int DEFAULT '0'",
+        "ALTER TABLE ai_validation_runs ADD COLUMN remaining_count int DEFAULT '0'"
+      ]) {
+        try { await pool.execute(ddl) } catch {}
+      }
       aiValidationTableReady = true
       return true
     } catch (e) {
@@ -2638,6 +2654,17 @@ async function ensureAiValidationTable() {
   return aiValidationTablePromise
 }
 ensureAiValidationTable()
+
+// 检验数据的 AI 分批校验标记列（记录每条数据上次被 AI 校验的时间）
+async function ensureTestDataAiColumn() {
+  try {
+    const [cols] = await pool.execute("SHOW COLUMNS FROM test_data LIKE 'ai_validated_at'")
+    if (cols.length) return true
+  } catch { return false }
+  try { await pool.execute('ALTER TABLE test_data ADD COLUMN ai_validated_at datetime DEFAULT NULL') } catch {}
+  try { await pool.execute('ALTER TABLE test_data ADD INDEX idx_test_data_ai_validated (ai_validated_at)') } catch {}
+  return true
+}
 
 function resolveAiConfig(cfg = {}) {
   return {
@@ -2695,7 +2722,8 @@ async function callAiChat(cfg, messages, { maxTokens = 800, temperature = 0.2, t
 
 function buildAiReviewPrompt(stats, customPrompt) {
   const parts = []
-  parts.push(`【校验统计】共 ${stats.totalRows} 条检验记录；合格 ${stats.passCount} 条；不合格 ${stats.failCount} 条；OOT ${stats.ootCount} 条（OOT 判定规则：${stats.ootRule}）。`)
+  parts.push(`【本次批次】本次校验 ${stats.totalRows} 条检验记录；合格 ${stats.passCount} 条；不合格 ${stats.failCount} 条；定性项目（未检出/符合规定/性状描述等）${stats.qualitativeCount} 条；OOT ${stats.ootCount} 条（OOT 判定规则：${stats.ootRule}）。`)
+  parts.push(`【整体进度】累计已校验 ${stats.validatedAfter}/${stats.datasetTotal} 条，剩余 ${stats.remaining} 条${stats.cycleRestarted ? '（本轮已开始新一轮全量循环校验）' : ''}。`)
   if (stats.failSamples.length) {
     parts.push('【不合格样例】')
     for (const f of stats.failSamples) {
@@ -2753,17 +2781,21 @@ async function runAiValidation(triggerType = 'schedule') {
 
     const cfg = loadConfig()
     try {
-      const stats = await runTestDataValidation({})
+      const batchSize = Math.max(1, Math.min(100000, Math.round(Number(cfg.aiBatchSize) || 2000)))
+      const stats = await runTestDataValidation({ batchSize, markValidated: true })
       const review = await requestAiReview(cfg, stats)
-      const message = `校验完成：合格 ${stats.passCount} 条，不合格 ${stats.failCount} 条，OOT ${stats.ootCount} 条`
+      const message = `本轮校验 ${stats.totalRows} 条：合格 ${stats.passCount}，不合格 ${stats.failCount}，定性 ${stats.qualitativeCount}，OOT ${stats.ootCount}；累计 ${stats.validatedAfter}/${stats.datasetTotal}，剩余 ${stats.remaining}`
       const status = review.error ? 'partial' : 'success'
 
       if (runId) {
         await pool.execute(
           `UPDATE ai_validation_runs
-           SET status=?, total=?, pass_count=?, fail_count=?, oot_count=?, ai_summary=?, ai_error=?, message=?, finished_at=NOW()
+           SET status=?, total=?, pass_count=?, fail_count=?, qualitative_count=?, oot_count=?,
+               validated_after=?, dataset_total=?, remaining_count=?,
+               ai_summary=?, ai_error=?, message=?, finished_at=NOW()
            WHERE id=?`,
-          [status, stats.totalRows, stats.passCount, stats.failCount, stats.ootCount,
+          [status, stats.totalRows, stats.passCount, stats.failCount, stats.qualitativeCount, stats.ootCount,
+            stats.validatedAfter, stats.datasetTotal, stats.remaining,
             review.summary || null, review.error || null, message, runId])
       }
 
@@ -2831,6 +2863,7 @@ app.get('/api/ai/validation/status', requireAdmin, async (req, res) => {
     data: {
       enabled: String(cfg.aiEnabled ?? '0') === '1',
       intervalHours: Math.max(1, Number(cfg.aiIntervalHours) || 24),
+      batchSize: Math.max(1, Math.min(100000, Math.round(Number(cfg.aiBatchSize) || 2000))),
       lastRunAt: cfg.aiLastRunAt || null,
       nextRunAt: cfg.aiNextRunAt || null,
       lastStatus: cfg.aiLastStatus || null,
@@ -3222,15 +3255,16 @@ app.post('/api/init-database', async (req, res) => {
 })
 
 // 执行检验数据校验（手动校验与 AI 周期校验共用）
+// batchSize > 0 时启用分批模式：每次只取未校验的数据，下次继续校验剩余部分
 // 返回校验统计与异常样例，便于后续 AI 审核
-async function runTestDataValidation({ drugId, testItemId, year, onProgress } = {}) {
+async function runTestDataValidation({ drugId, testItemId, year, onProgress, batchSize = 0, markValidated = false } = {}) {
   const notify = (patch) => {
     if (typeof onProgress === 'function') {
       try { onProgress(patch) } catch {}
     }
   }
 
-  let sql = `
+  const selectSql = `
     SELECT td.id, td.drug_id, td.test_item_id, td.result, td.batch_number, td.report_date,
            d.name AS drug_name, ti.name AS item_name,
            COALESCE(ti_drug.lower_limit, ti.lower_limit) as lower_limit,
@@ -3240,30 +3274,91 @@ async function runTestDataValidation({ drugId, testItemId, year, onProgress } = 
     JOIN test_items ti ON td.test_item_id = ti.id
     LEFT JOIN drugs d ON d.id = td.drug_id
     LEFT JOIN test_items ti_drug ON ti_drug.name = ti.name AND ti_drug.drug_id = td.drug_id
-    WHERE 1=1
   `
-  const params = []
-  if (drugId) { sql += ' AND td.drug_id = ?'; params.push(drugId) }
-  if (testItemId) { sql += ' AND td.test_item_id = ?'; params.push(testItemId) }
-  if (year) { sql += ' AND YEAR(td.report_date) = ?'; params.push(year) }
-  const [rows] = await pool.execute(sql, params)
-  const totalRows = Math.max(1, rows.length)
-  let processedRows = 0
-  notify({ total: totalRows, processed: 0, percent: 0 })
 
+  const isBatch = Number(batchSize) > 0
+  let targetRows = []
+  let statRows = []
+  let datasetTotal = 0
+  let validatedBefore = 0
+  let cycleRestarted = false
+
+  if (isBatch) {
+    await ensureTestDataAiColumn()
+    const batchLimit = Math.max(1, Math.min(100000, Math.floor(Number(batchSize) || 2000)))
+    const fetchChunk = async () => {
+      const [rows] = await pool.query(
+        `${selectSql} WHERE td.ai_validated_at IS NULL ORDER BY td.id ASC LIMIT ${batchLimit}`)
+      return rows
+    }
+
+    targetRows = await fetchChunk()
+    if (!targetRows.length) {
+      // 所有数据都已校验过：开始新一轮循环
+      const [[countRow]] = await pool.execute('SELECT COUNT(*) AS cnt FROM test_data')
+      datasetTotal = Number(countRow?.cnt || 0)
+      if (datasetTotal > 0) {
+        await pool.execute('UPDATE test_data SET ai_validated_at = NULL')
+        cycleRestarted = true
+        targetRows = await fetchChunk()
+      }
+    }
+
+    if (targetRows.length) {
+      // 计算 OOT 控制限需要该品种+项目的全部历史数据
+      const pairMap = new Map()
+      for (const row of targetRows) {
+        const key = `${row.drug_id}|${row.test_item_id}`
+        if (!pairMap.has(key)) pairMap.set(key, [row.drug_id, row.test_item_id])
+      }
+      const pairs = [...pairMap.values()]
+      for (let i = 0; i < pairs.length; i += 2000) {
+        const part = pairs.slice(i, i + 2000)
+        const placeholders = part.map(() => '(?, ?)').join(', ')
+        const [groupRows] = await pool.execute(
+          `${selectSql} WHERE (td.drug_id, td.test_item_id) IN (${placeholders})`,
+          part.flat())
+        statRows.push(...groupRows)
+      }
+    }
+
+    const [[totalRow]] = await pool.execute('SELECT COUNT(*) AS cnt FROM test_data')
+    datasetTotal = Number(totalRow?.cnt || 0)
+    const [[validRow]] = await pool.execute('SELECT COUNT(*) AS cnt FROM test_data WHERE ai_validated_at IS NOT NULL')
+    validatedBefore = Number(validRow?.cnt || 0)
+  } else {
+    let sql = `${selectSql} WHERE 1=1`
+    const params = []
+    if (drugId) { sql += ' AND td.drug_id = ?'; params.push(drugId) }
+    if (testItemId) { sql += ' AND td.test_item_id = ?'; params.push(testItemId) }
+    if (year) { sql += ' AND YEAR(td.report_date) = ?'; params.push(year) }
+    const [rows] = await pool.execute(sql, params)
+    targetRows = rows
+    statRows = rows
+    datasetTotal = rows.length
+  }
+
+  const totalRows = Math.max(1, targetRows.length)
+  let processedRows = 0
+  notify({ total: targetRows.length, processed: 0, percent: 0 })
+
+  const targetIds = new Set(targetRows.map(r => r.id))
   const failSamples = []
   const ootSamples = []
 
-  // 1. 规格限校验（status：合格/不合格）
-  let passCount = 0, failCount = 0
-  for (const row of rows) {
+  // 1. 规格限校验（status：合格/不合格）；定性结果单独计数
+  let passCount = 0, failCount = 0, qualitativeCount = 0
+  for (const row of targetRows) {
     processedRows++
     notify({
       processed: processedRows,
       percent: Math.min(85, Math.round((processedRows / totalRows) * 85))
     })
     const rawVal = parseFloat(row.result)
-    if (isNaN(rawVal)) continue
+    if (isNaN(rawVal)) {
+      qualitativeCount++
+      continue
+    }
     const val = row.unit === '%' ? parseFloat((rawVal * 100).toFixed(10)) : rawVal
     const lo = row.lower_limit !== '' && row.lower_limit !== null ? parseFloat(row.lower_limit) : null
     const hi = row.upper_limit !== '' && row.upper_limit !== null ? parseFloat(row.upper_limit) : null
@@ -3293,7 +3388,7 @@ async function runTestDataValidation({ drugId, testItemId, year, onProgress } = 
   const cfg = loadConfig()
   const ootRule = cfg.ootRule || '3sd'
   const groups = {}
-  for (const row of rows) {
+  for (const row of statRows) {
     const key = row.drug_id + '|' + row.test_item_id
     if (!groups[key]) groups[key] = []
     groups[key].push(row)
@@ -3339,6 +3434,7 @@ async function runTestDataValidation({ drugId, testItemId, year, onProgress } = 
       })
     }
     for (const row of group) {
+      if (!targetIds.has(row.id)) continue
       const raw = row.result === '未检出' ? '0' : row.result
       const n = parseFloat(raw)
       if (isNaN(n)) continue
@@ -3364,10 +3460,28 @@ async function runTestDataValidation({ drugId, testItemId, year, onProgress } = 
     }
   }
 
+  // 分批模式：将本批数据标记为已校验
+  if (markValidated && targetRows.length) {
+    const ids = targetRows.map(r => r.id)
+    for (let i = 0; i < ids.length; i += 500) {
+      const part = ids.slice(i, i + 500)
+      await pool.execute(
+        `UPDATE test_data SET ai_validated_at = NOW() WHERE id IN (${part.map(() => '?').join(',')})`,
+        part)
+    }
+  }
+
+  const validatedAfter = isBatch ? validatedBefore + targetRows.length : targetRows.length
+  const remaining = isBatch ? Math.max(0, datasetTotal - validatedAfter) : 0
   return {
-    totalRows: rows.length,
+    totalRows: targetRows.length,
+    datasetTotal,
+    validatedAfter,
+    remaining,
+    cycleRestarted,
     passCount,
     failCount,
+    qualitativeCount,
     ootCount,
     ootRule,
     failSamples,
@@ -3389,7 +3503,7 @@ app.post('/api/test-data/validate', requireDataManager, async (req, res) => {
       onProgress: (patch) => setTaskProgress(validationId, patch)
     })
 
-    const message = `校验完成：合格 ${stats.passCount} 条，不合格 ${stats.failCount} 条，OOT ${stats.ootCount} 条`
+    const message = `校验完成：合格 ${stats.passCount} 条，不合格 ${stats.failCount} 条，定性 ${stats.qualitativeCount} 条，OOT ${stats.ootCount} 条`
     setTaskProgress(validationId, { phase: 'done', percent: 100, processed: stats.totalRows, total: stats.totalRows, message })
     res.json({ success: true, message })
   } catch (error) {
@@ -3595,7 +3709,9 @@ async function migrateTestDataColumns() {
     await pool.execute("ALTER TABLE test_data ADD COLUMN packaging_spec varchar(100) COLLATE utf8mb4_unicode_ci DEFAULT NULL")
     await pool.execute("ALTER TABLE test_data ADD COLUMN representative_quantity varchar(50) COLLATE utf8mb4_unicode_ci DEFAULT NULL")
     await pool.execute("ALTER TABLE test_data ADD COLUMN manufacturer varchar(200) COLLATE utf8mb4_unicode_ci DEFAULT NULL")
-    console.log('Migrated test_data table: added sampling_date, report_date, packaging_spec, representative_quantity, manufacturer')
+    await pool.execute("ALTER TABLE test_data ADD COLUMN ai_validated_at datetime DEFAULT NULL")
+    try { await pool.execute("ALTER TABLE test_data ADD INDEX idx_test_data_ai_validated (ai_validated_at)") } catch {}
+    console.log('Migrated test_data table: added sampling_date, report_date, packaging_spec, representative_quantity, manufacturer, ai_validated_at')
   } catch (e) { /* columns may already exist or table doesn't exist yet */ }
 }
 migrateTestDataColumns()

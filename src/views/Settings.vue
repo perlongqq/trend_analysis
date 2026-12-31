@@ -103,7 +103,7 @@
             <div class="card-icon"><i class="fas fa-robot"></i></div>
             <h3>AI 智能校验</h3>
             <div class="card-body">
-              <p class="ai-hint">配置兼容 OpenAI 协议的 AI 接口后，系统会按设定周期自动校验「检验数据管理」中的数据，并生成审核意见。留空 API Key 时仍会执行本地规则校验。</p>
+              <p class="ai-hint">配置兼容 OpenAI 协议的 AI 接口后，系统会按设定周期分批校验「检验数据管理」中的数据：每次校验设定条数，下次自动接着校验尚未校验的部分，全部完成后自动开始新一轮循环校验。未配置 API Key 时仍会执行本地规则校验。</p>
 
               <div class="ai-form-grid">
                 <div class="field">
@@ -118,6 +118,13 @@
                   <div class="inline-field">
                     <input type="number" min="1" step="1" v-model="aiConfig.intervalHours" placeholder="24">
                     <span>小时</span>
+                  </div>
+                </div>
+                <div class="field">
+                  <label>每次校验条数</label>
+                  <div class="inline-field">
+                    <input type="number" min="1" max="100000" step="100" v-model="aiConfig.batchSize" placeholder="2000">
+                    <span>条</span>
                   </div>
                 </div>
                 <div class="field">
@@ -147,7 +154,7 @@
               <div class="ai-actions">
                 <button class="save-btn" @click="saveAi" :disabled="aiSaving">{{ aiSaving ? '保存中…' : '保存配置' }}</button>
                 <button class="tool-btn" @click="testAi" :disabled="aiTesting"><i class="fas fa-plug"></i> {{ aiTesting ? '测试中…' : '测试连接' }}</button>
-                <button class="tool-btn" @click="runAiNow" :disabled="aiRunning"><i class="fas fa-play"></i> {{ aiRunning ? '校验中…' : '立即校验' }}</button>
+                <button class="tool-btn" @click="runAiNow" :disabled="aiRunning"><i class="fas fa-play"></i> {{ aiRunning ? '校验中…' : '立即校验一批' }}</button>
                 <span v-if="aiMessage" class="ai-message" :class="aiMessageOk ? 'ok' : 'err'">{{ aiMessage }}</span>
               </div>
 
@@ -164,10 +171,19 @@
                   <span class="ai-run-time">{{ fmtTime(aiStatus.latest.started_at) }} · {{ aiStatus.latest.trigger_type === 'manual' ? '手动' : '定时' }}</span>
                 </div>
                 <div class="ai-stats">
-                  <span>总数 <b>{{ aiStatus.latest.total || 0 }}</b></span>
+                  <span>本轮 <b>{{ aiStatus.latest.total || 0 }}</b></span>
                   <span>合格 <b class="ok">{{ aiStatus.latest.pass_count || 0 }}</b></span>
                   <span>不合格 <b class="err">{{ aiStatus.latest.fail_count || 0 }}</b></span>
+                  <span>定性 <b>{{ aiStatus.latest.qualitative_count || 0 }}</b></span>
                   <span>OOT <b class="warn">{{ aiStatus.latest.oot_count || 0 }}</b></span>
+                </div>
+                <div class="ai-progress" v-if="aiStatus.latest.dataset_total">
+                  <div class="ai-progress-text">
+                    累计已校验 <strong>{{ aiStatus.latest.validated_after || 0 }}</strong> / {{ aiStatus.latest.dataset_total }} 条，剩余 <strong>{{ aiStatus.latest.remaining_count || 0 }}</strong> 条
+                  </div>
+                  <div class="ai-progress-track">
+                    <div class="ai-progress-fill" :style="{ width: aiProgressPercent + '%' }"></div>
+                  </div>
                 </div>
                 <div class="ai-summary" v-if="aiStatus.latest.ai_summary">{{ aiStatus.latest.ai_summary }}</div>
                 <div class="ai-error" v-if="aiStatus.latest.ai_error">AI 审核未完成：{{ aiStatus.latest.ai_error }}</div>
@@ -177,7 +193,7 @@
                     <span>{{ fmtTime(r.started_at) }}</span>
                     <span>{{ r.trigger_type === 'manual' ? '手动' : '定时' }}</span>
                     <span class="ai-badge" :class="r.status">{{ aiStatusLabel(r.status) }}</span>
-                    <span>合格 {{ r.pass_count || 0 }} / 不合格 {{ r.fail_count || 0 }} / OOT {{ r.oot_count || 0 }}</span>
+                    <span>本轮 {{ r.total || 0 }} 条：合格 {{ r.pass_count || 0 }} / 不合格 {{ r.fail_count || 0 }} / 定性 {{ r.qualitative_count || 0 }} / OOT {{ r.oot_count || 0 }}</span>
                   </div>
                 </div>
               </div>
@@ -229,6 +245,7 @@ let aiPollTimer = null
 const aiConfig = ref({
   enabled: '0',
   intervalHours: 24,
+  batchSize: 2000,
   baseUrl: 'https://api.openai.com/v1',
   model: 'gpt-4o-mini',
   apiKey: '',
@@ -249,6 +266,12 @@ const aiTesting = ref(false)
 const aiRunning = ref(false)
 const aiMessage = ref('')
 const aiMessageOk = ref(true)
+
+const aiProgressPercent = computed(() => {
+  const l = aiStatus.value.latest
+  if (!l || !Number(l.dataset_total)) return 0
+  return Math.max(0, Math.min(100, Math.round((Number(l.validated_after || 0) / Number(l.dataset_total)) * 100)))
+})
 
 function fmtTime(value) {
   if (!value) return '—'
@@ -317,6 +340,7 @@ async function saveAi() {
     const payload = {
       aiEnabled: aiConfig.value.enabled,
       aiIntervalHours: Math.max(1, Number(aiConfig.value.intervalHours) || 24),
+      aiBatchSize: Math.max(1, Math.min(100000, Math.round(Number(aiConfig.value.batchSize) || 2000))),
       aiBaseUrl: aiConfig.value.baseUrl.trim(),
       aiModel: aiConfig.value.model.trim(),
       aiPrompt: aiConfig.value.prompt
@@ -446,6 +470,7 @@ onMounted(async () => {
       }
       if (r.data.aiEnabled !== undefined) aiConfig.value.enabled = String(r.data.aiEnabled) === '1' ? '1' : '0'
       if (r.data.aiIntervalHours) aiConfig.value.intervalHours = Number(r.data.aiIntervalHours) || 24
+      if (r.data.aiBatchSize) aiConfig.value.batchSize = Number(r.data.aiBatchSize) || 2000
       if (r.data.aiBaseUrl) aiConfig.value.baseUrl = r.data.aiBaseUrl
       if (r.data.aiModel) aiConfig.value.model = r.data.aiModel
       if (r.data.aiPrompt) aiConfig.value.prompt = r.data.aiPrompt
@@ -563,6 +588,11 @@ async function saveTimezone() {
 .ai-stats b.ok { color: #2e7d32; }
 .ai-stats b.err { color: #c62828; }
 .ai-stats b.warn { color: #ef6c00; }
+.ai-progress { margin-bottom: 10px; }
+.ai-progress-text { font-size: 12px; color: #78909c; margin-bottom: 6px; }
+.ai-progress-text strong { color: #37474f; }
+.ai-progress-track { height: 8px; border-radius: 999px; background: #eceff1; overflow: hidden; }
+.ai-progress-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #1a237e, #42a5f5); transition: width 0.3s ease; }
 .ai-summary {
   font-size: 13px; line-height: 1.7; color: #455a64; white-space: pre-wrap;
   background: #fff; border: 1px solid #eceff1; border-radius: 10px; padding: 12px;
