@@ -1724,11 +1724,16 @@ app.post('/api/analysis/export', async (req, res) => {
     const safeName = String(drug.name || '趋势分析').replace(/[\\/:*?"<>|]/g, '_').trim() || '趋势分析'
     const now = new Date()
     const dateStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
-    const fileName = `${safeName}-${dateStr}.xlsx`
+    const fileName = `趋势分析-${safeName}-${dateStr}.xlsx`
     const encoded = encodeURIComponent(fileName)
 
+    // 同步保存一份 Excel 到服务器 uploads/trend-reports 目录
+    const saveDir = path.join(__dirname, '../uploads/trend-reports')
+    await fs.promises.mkdir(saveDir, { recursive: true })
+    await fs.promises.writeFile(path.join(saveDir, fileName), buffer)
+
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-    res.setHeader('Content-Disposition', `attachment; filename="trend_report_${dateStr}.xlsx"; filename*=UTF-8''${encoded}`)
+    res.setHeader('Content-Disposition', `attachment; filename="trend_analysis_${dateStr}.xlsx"; filename*=UTF-8''${encoded}`)
     res.setHeader('Content-Length', buffer.length)
     res.send(buffer)
   } catch (error) {
