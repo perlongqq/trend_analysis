@@ -1348,10 +1348,30 @@ function buildTrendDisplayFileName(record, fallbackSpec = '') {
   return buildTrendReportFileName({ drugName: record.drug_name, drugSpec: spec, dateStr })
 }
 
-function buildTrendStoragePath(saveDir, { drugId, dateFrom, dateTo }) {
-  const safePart = v => String(v || 'all').replace(/[^A-Za-z0-9_-]/g, '_')
-  const storageName = `trend-report-${safePart(drugId)}-${safePart(dateFrom)}-${safePart(dateTo)}.xlsx`
-  return path.join(saveDir, storageName)
+async function buildTrendStoragePath(saveDir, { drugId, drugName, drugSpec, dateStr, dateFrom, dateTo }) {
+  const baseName = buildTrendReportFileName({ drugName, drugSpec, dateStr })
+  const basePath = path.join(saveDir, baseName)
+  const from = String(dateFrom || '')
+  const to = String(dateTo || '')
+  try {
+    const [rows] = await pool.execute(
+      'SELECT id, drug_id, date_from, date_to FROM trend_ai_analyses WHERE file_path = ?',
+      [basePath]
+    )
+    const belongsToSameKey = rows.some(r =>
+      Number(r.drug_id) === Number(drugId) && String(r.date_from || '') === from && String(r.date_to || '') === to
+    )
+    const ownedByOther = rows.some(r =>
+      !(Number(r.drug_id) === Number(drugId) && String(r.date_from || '') === from && String(r.date_to || '') === to)
+    )
+    // 同名同规格品种按日期保存；仅当同一品种同日存在不同覆盖区间或存在无人引用的同名文件时追加唯一后缀
+    if (!ownedByOther && (belongsToSameKey || !fs.existsSync(basePath))) return basePath
+  } catch (e) {
+    console.warn('buildTrendStoragePath conflict check failed:', e.message)
+  }
+  const uniqueSuffix = `${drugId}${from ? '-' + from : ''}${to ? '_' + to : ''}`.replace(/[^A-Za-z0-9_-]/g, '_')
+  const dot = baseName.toLowerCase().endsWith('.xlsx') ? baseName.length - 5 : baseName.length
+  return path.join(saveDir, `${baseName.slice(0, dot)}-${uniqueSuffix}${baseName.slice(dot)}`)
 }
 
 async function isTrendAnalysisFileUsable(record) {
@@ -2158,8 +2178,11 @@ app.post('/api/analysis/export', async (req, res) => {
     // 同步保存一份 Excel 到服务器 uploads/trend-reports 目录；路径按品种ID+覆盖日期唯一，避免同名不同规格文件互相覆盖
     const saveDir = path.join(__dirname, '../uploads/trend-reports')
     await fs.promises.mkdir(saveDir, { recursive: true })
-    const savedPath = buildTrendStoragePath(saveDir, {
+    const savedPath = await buildTrendStoragePath(saveDir, {
       drugId: drug.id,
+      drugName: drug.name,
+      drugSpec: drug.spec,
+      dateStr,
       dateFrom: coverage.dateFrom,
       dateTo: coverage.dateTo
     })
