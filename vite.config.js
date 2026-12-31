@@ -1,6 +1,8 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import path from 'node:path'
+import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
 
 // 开发服务器安全防护：
 // 1. 阻止 .git / .env / 后端源码 / 上传文件 / 脚本配置等敏感路径被直接访问
@@ -77,8 +79,23 @@ function securityGuard() {
   }
 }
 
+function copyVersionFile() {
+  return {
+    name: 'copy-version-file',
+    closeBundle() {
+      const rootDir = path.dirname(fileURLToPath(import.meta.url))
+      const src = path.join(rootDir, 'version.txt')
+      const dest = path.join(rootDir, 'dist', 'version.txt')
+      if (fs.existsSync(src)) {
+        fs.mkdirSync(path.dirname(dest), { recursive: true })
+        fs.copyFileSync(src, dest)
+      }
+    }
+  }
+}
+
 export default defineConfig({
-  plugins: [vue(), securityGuard()],
+  plugins: [vue(), securityGuard(), copyVersionFile()],
   root: '.',
   build: {
     outDir: 'dist'
