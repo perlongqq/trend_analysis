@@ -442,7 +442,10 @@ async function loadLoginLogs() {
 async function loadPendingRequests() {
   try {
     const res = await fetchAccountRequests('pending')
-    if (res.success) pendingRequests.value = res.data || []
+    if (res.success) {
+      pendingRequests.value = res.data || []
+      window.dispatchEvent(new Event('notifications:refresh'))
+    }
   } catch {}
 }
 

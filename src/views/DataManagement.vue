@@ -644,7 +644,10 @@ async function loadTrendRequests() {
   if (!canManageData.value) return
   try {
     const res = await fetchTrendAnalysisRequests('pending')
-    if (res.success) trendRequests.value = res.data || []
+    if (res.success) {
+      trendRequests.value = res.data || []
+      window.dispatchEvent(new Event('notifications:refresh'))
+    }
   } catch {}
 }
 

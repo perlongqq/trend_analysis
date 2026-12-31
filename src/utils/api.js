@@ -164,6 +164,10 @@ export function fetchPendingRequestCount() {
   return request('/account-requests/pending-count')
 }
 
+export function fetchNotificationsSummary() {
+  return request('/notifications/summary')
+}
+
 export function approveAccountRequest(id, data = {}) {
   return request(`/account-requests/${id}/approve`, { method: 'POST', body: JSON.stringify(data) })
 }

@@ -2405,6 +2405,92 @@ app.get('/api/account-requests/pending-count', requireAdmin, async (req, res) =>
   }
 })
 
+// 顶部导航消息汇总：待处理的趋势分析申请与账号申请（注册/密码重置）
+app.get('/api/notifications/summary', async (req, res) => {
+  try {
+    const canManageAnalysis = isDataManagerRole(req.user.role)
+    const isAdmin = isAdminRole(req.user.role)
+    const items = []
+    let analysisPendingCount = 0
+    let accountPendingCount = 0
+
+    if (canManageAnalysis && await ensureTrendAnalysisRequestsTable()) {
+      const [[analysisCountRow]] = await pool.execute(
+        "SELECT COUNT(*) AS cnt FROM trend_analysis_requests WHERE status = 'pending'"
+      )
+      analysisPendingCount = Number(analysisCountRow?.cnt || 0)
+      const [rows] = await pool.execute(
+        `SELECT id, drug_id, drug_name, date_from, date_to, requester, requester_name, remark, created_at
+         FROM trend_analysis_requests
+         WHERE status = 'pending'
+         ORDER BY created_at DESC, id DESC
+         LIMIT 20`
+      )
+      for (const r of rows) {
+        const range = r.date_from && r.date_to
+          ? `${r.date_from} ~ ${r.date_to}`
+          : r.date_from
+            ? `${r.date_from} 起`
+            : r.date_to
+              ? `截至 ${r.date_to}`
+              : '全部日期'
+        items.push({
+          key: `analysis-${r.id}`,
+          category: 'analysis',
+          id: r.id,
+          title: `趋势分析申请：${r.drug_name || '未知品种'}`,
+          description: `申请人：${r.requester_name || r.requester || '-'} · ${range}`,
+          created_at: r.created_at || null,
+          target: '/data'
+        })
+      }
+    }
+
+    if (isAdmin && await ensureAccountRequestsTable()) {
+      const [[accountCountRow]] = await pool.execute(
+        "SELECT COUNT(*) AS cnt FROM account_requests WHERE status = 'pending'"
+      )
+      accountPendingCount = Number(accountCountRow?.cnt || 0)
+      const [rows] = await pool.execute(
+        `SELECT id, type, username, real_name, department, position, created_at
+         FROM account_requests
+         WHERE status = 'pending'
+         ORDER BY created_at DESC, id DESC
+         LIMIT 20`
+      )
+      for (const r of rows) {
+        const isRegister = r.type === 'register'
+        items.push({
+          key: `account-${r.id}`,
+          category: 'account',
+          type: r.type,
+          id: r.id,
+          title: `${isRegister ? '注册申请' : '密码重置申请'}：${r.real_name || r.username || '未知用户'}`,
+          description: isRegister
+            ? `工号：${r.username || '-'}${r.department ? ` · ${r.department}` : ''}`
+            : `工号：${r.username || '-'}`,
+          created_at: r.created_at || null,
+          target: '/personnel'
+        })
+      }
+    }
+
+    items.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
+    res.json({
+      success: true,
+      data: {
+        total: analysisPendingCount + accountPendingCount,
+        analysisPendingCount,
+        accountPendingCount,
+        items: items.slice(0, 30)
+      }
+    })
+  } catch (error) {
+    console.error('/api/notifications/summary error:', error.message)
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
 // 通过申请
 app.post('/api/account-requests/:id/approve', requireAdmin, async (req, res) => {
   let conn
