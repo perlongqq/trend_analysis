@@ -1402,16 +1402,16 @@ function normalizeRequestDate(value) {
   return s.slice(0, 20)
 }
 
-async function findPendingTrendRequest(drugId, username) {
+async function findPendingTrendRequest(drugId, username, dateFrom, dateTo) {
   const ready = await ensureTrendAnalysisRequestsTable()
   if (!ready) return null
   try {
     const [rows] = await pool.execute(
       `SELECT id, drug_id, drug_name, date_from, date_to, requester, requester_name, remark, status, created_at
        FROM trend_analysis_requests
-       WHERE drug_id = ? AND requester = ? AND status = 'pending'
+       WHERE drug_id = ? AND requester = ? AND status = 'pending' AND date_from = ? AND date_to = ?
        ORDER BY id DESC LIMIT 1`,
-      [drugId, username]
+      [drugId, username, normalizeRequestDate(dateFrom), normalizeRequestDate(dateTo)]
     )
     return rows[0] || null
   } catch (e) {
@@ -1852,7 +1852,7 @@ app.get('/api/analysis/export/cache', async (req, res) => {
     const plan = await buildTrendExportPlan(req.query || {})
     if (!plan.success) return res.json({ success: false, message: plan.message })
     const records = await listTrendAiAnalysesRecords(plan.drug.id)
-    const pendingRequest = await findPendingTrendRequest(plan.drug.id, req.user.username)
+    const pendingRequest = await findPendingTrendRequest(plan.drug.id, req.user.username, req.query.dateFrom, req.query.dateTo)
     res.json({
       success: true,
       data: {

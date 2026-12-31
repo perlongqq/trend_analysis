@@ -160,9 +160,10 @@
               </button>
             </div>
           </div>
+          <p class="modal-tip modal-tip-extra">如欲分析批次未在以上覆盖范围内，可点击下方「申请分析」向管理员或数据管理员提交申请。</p>
         </template>
         <template v-else>
-          <p class="modal-tip">该品种暂无已分析文件。普通用户不能使用 AI 分析，可向管理员或数据管理员提交分析申请。</p>
+          <p class="modal-tip">{{ analysisModal.records.length ? '请确认申请日期范围，填写说明后提交申请；管理员或数据管理员处理后可下载分析文件。' : '该品种暂无已分析文件。普通用户不能使用 AI 分析，可向管理员或数据管理员提交分析申请。' }}</p>
           <div class="request-info">
             <div><span>品种：</span><strong>{{ currentDrug.name || route.query.drug || '-' }}</strong></div>
             <div><span>申请日期范围：</span><strong>{{ requestRangeText }}</strong></div>
@@ -178,6 +179,9 @@
         </template>
       </div>
       <div class="modal-footer">
+        <button v-if="analysisModal.mode === 'records'" class="btn btn-outline btn-apply-request" @click="switchToRequest">
+          <i class="fas fa-paper-plane"></i> 申请分析
+        </button>
         <button class="btn btn-outline" @click="closeAnalysisModal">关闭</button>
         <button v-if="analysisModal.mode === 'request' && !analysisModal.pendingRequest" class="btn btn-primary" :disabled="analysisModal.submitting" @click="submitAnalysisRequest">
           <i class="fas" :class="analysisModal.submitting ? 'fa-spinner fa-spin' : 'fa-paper-plane'"></i>
@@ -534,6 +538,11 @@ function closeAnalysisModal() {
   analysisModal.value.show = false
 }
 
+function switchToRequest() {
+  if (analysisModal.value.submitting || analysisModal.value.downloadingId) return
+  analysisModal.value.mode = 'request'
+}
+
 async function downloadRecord(record) {
   if (!record || analysisModal.value.downloadingId) return
   analysisModal.value.downloadingId = record.id
@@ -738,6 +747,9 @@ tr:hover { background: #fafafa; }
 .record-name { font-size: 13px; font-weight: 700; color: #1a237e; word-break: break-all; }
 .record-name i { color: #2e7d32; margin-right: 6px; }
 .record-meta { margin-top: 5px; font-size: 12px; color: #78909c; line-height: 1.5; }
+.modal-tip-extra { margin: 14px 0 0; padding: 10px 12px; border-radius: 10px; background: #f5f7fa; color: #607d8b; }
+.btn-apply-request { margin-right: auto; color: #1a237e; border-color: #c5cae9; background: #f5f7ff; }
+.btn-apply-request:hover { background: #e8eaf6; }
 .request-info { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 10px; background: #f5f7fa; font-size: 13px; color: #546e7a; }
 .request-info strong { color: #263238; }
 .request-pending { margin-top: 14px; padding: 12px 14px; border-radius: 10px; background: #fff8e1; color: #ef6c00; font-size: 13px; line-height: 1.6; }
@@ -750,5 +762,8 @@ tr:hover { background: #fafafa; }
   .trend-modal-overlay { padding: 10px; }
   .record-item { flex-direction: column; align-items: stretch; }
   .record-item .btn { justify-content: center; }
+  .trend-export-modal .modal-footer { flex-wrap: wrap; }
+  .trend-export-modal .modal-footer .btn { flex: 1 1 auto; justify-content: center; }
+  .btn-apply-request { margin-right: 0; }
 }
 </style>
