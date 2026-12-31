@@ -329,14 +329,35 @@ export function authUpload(url, formData, onProgress) {
   })
 }
 
+function parseDownloadFileName(disposition, fallback) {
+  if (!disposition) return fallback
+  // 优先解析 RFC 5987 的 filename*=UTF-8''...，避免误取 ASCII 回退文件名
+  const star = disposition.match(/filename\*\s*=\s*([^;]+)/i)
+  if (star) {
+    let raw = star[1].trim().replace(/^"|"$/g, '')
+    raw = raw.replace(/^UTF-8''/i, '')
+    try {
+      const decoded = decodeURIComponent(raw)
+      if (decoded) return decoded
+    } catch {
+      if (raw) return raw
+    }
+  }
+  const plain = disposition.match(/filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)/i)
+  if (plain) {
+    const value = (plain[1] || plain[2] || '').trim()
+    if (value) return value
+  }
+  return fallback
+}
+
 export function authDownload(url) {
   return fetch(url, { headers: authHeaders() }).then(async r => {
     if (r.status === 401) { localStorage.removeItem('auth_token'); localStorage.removeItem('current_user'); window.location.href = '/login'; throw new Error('登录已过期') }
     if (!r.ok) { const e = await r.json().catch(() => ({})); throw new Error(e.message || '下载失败') }
     const blob = await r.blob()
     const disposition = r.headers.get('Content-Disposition') || ''
-    const match = disposition.match(/filename\*?=(?:UTF-8'')?([^;\s]+)/)
-    const fileName = match ? decodeURIComponent(match[1]) : 'export.xlsx'
+    const fileName = parseDownloadFileName(disposition, 'export.xlsx')
     return { blob, fileName }
   })
 }
@@ -385,7 +406,6 @@ export async function exportTrendReport(payload) {
   }
   const blob = await res.blob()
   const disposition = res.headers.get('Content-Disposition') || ''
-  const match = disposition.match(/filename\*?=(?:UTF-8'')?([^;\s]+)/i)
-  const fileName = match ? decodeURIComponent(match[1].replace(/^"|"$/g, '')) : '趋势分析报告.xlsx'
+  const fileName = parseDownloadFileName(disposition, '趋势分析报告.xlsx')
   return { blob, fileName }
 }
