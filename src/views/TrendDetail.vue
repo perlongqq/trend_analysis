@@ -150,6 +150,7 @@
               <div class="record-main">
                 <div class="record-name"><i class="fas fa-file-excel"></i> {{ r.file_name }}</div>
                 <div class="record-meta">
+                  <span v-if="r.drug_spec">规格：{{ r.drug_spec }} · </span>
                   覆盖日期：{{ r.date_from || '不限' }} ~ {{ r.date_to || '不限' }}
                   <span v-if="r.created_at"> · 分析时间：{{ formatRecordTime(r.created_at) }}</span>
                 </div>
@@ -166,6 +167,7 @@
           <p class="modal-tip">{{ analysisModal.records.length ? '请确认申请日期范围，填写说明后提交申请；管理员或数据管理员处理后可下载分析文件。' : '该品种暂无已分析文件。普通用户不能使用 AI 分析，可向管理员或数据管理员提交分析申请。' }}</p>
           <div class="request-info">
             <div><span>品种：</span><strong>{{ currentDrug.name || route.query.drug || '-' }}</strong></div>
+            <div v-if="currentDrug.spec || route.query.spec"><span>规格：</span><strong>{{ currentDrug.spec || route.query.spec }}</strong></div>
             <div><span>申请日期范围：</span><strong>{{ requestRangeText }}</strong></div>
           </div>
           <div v-if="analysisModal.pendingRequest" class="request-pending">

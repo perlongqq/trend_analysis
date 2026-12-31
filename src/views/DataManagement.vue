@@ -252,7 +252,7 @@
               </thead>
               <tbody>
                 <tr v-for="r in trendRequests" :key="r.id">
-                  <td><strong>{{ r.drug_name || '-' }}</strong></td>
+                  <td><strong>{{ r.drug_name || '-' }}</strong><span v-if="r.drug_spec" style="color:#607d8b;font-size:12px">（{{ r.drug_spec }}）</span></td>
                   <td>{{ formatRequestRange(r) }}</td>
                   <td>{{ r.requester_name || r.requester || '-' }}</td>
                   <td>{{ r.remark || '-' }}</td>
@@ -660,6 +660,7 @@ function formatRequestRange(r) {
 
 function goAnalyzeRequest(r) {
   const query = { drugId: String(r.drug_id), drug: r.drug_name || '' }
+  if (r.drug_spec) query.spec = r.drug_spec
   if (r.date_from) query.dateFrom = r.date_from
   if (r.date_to) query.dateTo = r.date_to
   router.push({ path: '/trend-detail', query })

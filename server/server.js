@@ -1315,35 +1315,99 @@ async function saveTrendAiAnalysesRecord({ drugId, drugName, dateFrom, dateTo, f
   }
 }
 
+function sanitizeTrendFileSegment(value, fallback = '') {
+  const cleaned = String(value ?? '').replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim()
+  return cleaned || fallback
+}
+
+function buildTrendReportFileName({ drugName, drugSpec, dateStr }) {
+  const safeName = sanitizeTrendFileSegment(drugName, '趋势分析')
+  const safeSpec = sanitizeTrendFileSegment(drugSpec, '')
+  const safeDate = sanitizeTrendFileSegment(dateStr, '')
+  const parts = ['趋势分析', safeName]
+  if (safeSpec) parts.push(safeSpec)
+  if (safeDate) parts.push(safeDate)
+  return parts.join('-') + '.xlsx'
+}
+
+function getTrendFileDateStr(fileName) {
+  const m = String(fileName || '').match(/(\d{8})(?=\.xlsx$)/i)
+  if (m) return m[1]
+  const now = new Date()
+  return `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
+}
+
+function buildTrendDisplayFileName(record, fallbackSpec = '') {
+  const spec = record && record.drug_spec !== undefined && record.drug_spec !== null
+    ? record.drug_spec
+    : fallbackSpec
+  const dateStr = getTrendFileDateStr(record && record.file_name)
+  if (!record || !record.drug_name) {
+    return (record && record.file_name) || buildTrendReportFileName({ drugName: '', drugSpec: spec, dateStr })
+  }
+  return buildTrendReportFileName({ drugName: record.drug_name, drugSpec: spec, dateStr })
+}
+
+function buildTrendStoragePath(saveDir, { drugId, dateFrom, dateTo }) {
+  const safePart = v => String(v || 'all').replace(/[^A-Za-z0-9_-]/g, '_')
+  const storageName = `trend-report-${safePart(drugId)}-${safePart(dateFrom)}-${safePart(dateTo)}.xlsx`
+  return path.join(saveDir, storageName)
+}
+
+async function isTrendAnalysisFileUsable(record) {
+  if (!record || !record.file_path) return false
+  try {
+    const stat = await fs.promises.stat(record.file_path)
+    if (!stat.isFile() || stat.size <= 100) return false
+  } catch {
+    return false
+  }
+  try {
+    const updatedAt = record.updated_at || '1970-01-01 00:00:00'
+    const [rows] = await pool.execute(
+      `SELECT id FROM trend_ai_analyses
+       WHERE file_path = ? AND id <> ?
+         AND (COALESCE(updated_at, '1970-01-01 00:00:00') > ?
+              OR (COALESCE(updated_at, '1970-01-01 00:00:00') = ? AND id > ?))
+       LIMIT 1`,
+      [record.file_path, record.id, updatedAt, updatedAt, record.id]
+    )
+    return rows.length === 0
+  } catch (e) {
+    console.warn('isTrendAnalysisFileUsable failed:', e.message)
+    return true
+  }
+}
+
 async function listTrendAiAnalysesRecords(drugId) {
   const ready = await ensureTrendAiAnalysesTable()
   if (!ready) return []
   try {
     const [rows] = await pool.execute(
-      `SELECT id, drug_id, drug_name, date_from, date_to, file_path, file_name, created_at, updated_at
-       FROM trend_ai_analyses WHERE drug_id = ?
-       ORDER BY date_to DESC, date_from DESC, id DESC`,
+      `SELECT a.id, a.drug_id, a.drug_name, a.date_from, a.date_to, a.file_path, a.file_name,
+              a.created_at, a.updated_at, d.spec AS drug_spec
+       FROM trend_ai_analyses a
+       LEFT JOIN drugs d ON d.id = a.drug_id
+       WHERE a.drug_id = ?
+       ORDER BY a.date_to DESC, a.date_from DESC, a.id DESC`,
       [drugId]
     )
     const list = []
     for (const r of rows) {
-      if (!r.file_path) continue
-      try {
-        const stat = await fs.promises.stat(r.file_path)
-        if (stat.isFile() && stat.size > 100) {
-          list.push({
-            id: r.id,
-            drug_id: r.drug_id,
-            drug_name: r.drug_name || '',
-            date_from: r.date_from || '',
-            date_to: r.date_to || '',
-            file_name: r.file_name || '',
-            created_at: r.created_at || null,
-            updated_at: r.updated_at || null,
-            file_size: stat.size
-          })
-        }
-      } catch {}
+      if (!(await isTrendAnalysisFileUsable(r))) continue
+      const stat = await fs.promises.stat(r.file_path)
+      list.push({
+        id: r.id,
+        drug_id: r.drug_id,
+        drug_name: r.drug_name || '',
+        drug_spec: r.drug_spec || '',
+        date_from: r.date_from || '',
+        date_to: r.date_to || '',
+        file_name: buildTrendDisplayFileName(r),
+        created_at: r.created_at || null,
+        updated_at: r.updated_at || null,
+        file_size: stat.size
+      })
     }
     return list
   } catch (e) {
@@ -1828,13 +1892,7 @@ async function buildTrendExportPlan({ drugId, drugName, dateFrom, dateTo }) {
   const { drug, projects: projectNames } = resolved
   const coverage = await getTrendCoverageDates(drug.id, projectNames, dateFrom, dateTo)
   const record = await findTrendAiAnalysesRecord(drug.id, coverage.dateFrom, coverage.dateTo)
-  let cachedRecord = null
-  if (record && record.file_path) {
-    try {
-      const stat = await fs.promises.stat(record.file_path)
-      if (stat.isFile() && stat.size > 100) cachedRecord = record
-    } catch {}
-  }
+  const cachedRecord = record && await isTrendAnalysisFileUsable(record) ? record : null
   return { success: true, drug, projectNames, coverage, cachedRecord }
 }
 
@@ -1859,9 +1917,10 @@ app.get('/api/analysis/export/cache', async (req, res) => {
         hit: !!plan.cachedRecord,
         drug_id: plan.drug.id,
         drug_name: plan.drug.name,
+        drug_spec: plan.drug.spec || '',
         date_from: plan.coverage.dateFrom,
         date_to: plan.coverage.dateTo,
-        file_name: plan.cachedRecord?.file_name || '',
+        file_name: plan.cachedRecord ? buildTrendDisplayFileName({ ...plan.cachedRecord, drug_name: plan.drug.name, drug_spec: plan.drug.spec }) : '',
         created_at: plan.cachedRecord?.created_at || null,
         can_analyze: isDataManagerRole(req.user.role),
         records,
@@ -1879,9 +1938,18 @@ app.get('/api/analysis/export/records/:id/download', async (req, res) => {
   try {
     const ready = await ensureTrendAiAnalysesTable()
     if (!ready) return res.status(500).json({ success: false, message: '分析记录表不可用，请稍后重试' })
-    const [rows] = await pool.execute('SELECT * FROM trend_ai_analyses WHERE id = ? LIMIT 1', [req.params.id])
+    const [rows] = await pool.execute(
+      `SELECT a.*, d.spec AS drug_spec
+       FROM trend_ai_analyses a
+       LEFT JOIN drugs d ON d.id = a.drug_id
+       WHERE a.id = ? LIMIT 1`,
+      [req.params.id]
+    )
     const record = rows[0]
     if (!record || !record.file_path) return res.status(404).json({ success: false, message: '未找到该分析文件' })
+    if (!(await isTrendAnalysisFileUsable(record))) {
+      return res.status(404).json({ success: false, message: '该历史分析文件已失效，请联系管理员重新生成' })
+    }
     let buffer
     try {
       buffer = await fs.promises.readFile(record.file_path)
@@ -1890,7 +1958,7 @@ app.get('/api/analysis/export/records/:id/download', async (req, res) => {
     }
     const now = new Date()
     const dateStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
-    const fileName = record.file_name || `趋势分析-${String(record.drug_name || '品种').replace(/[\\/:*?"<>|]/g, '_')}-${dateStr}.xlsx`
+    const fileName = buildTrendDisplayFileName(record)
     sendTrendWorkbook(res, buffer, fileName, dateStr)
   } catch (error) {
     console.error('/api/analysis/export/records/:id/download error:', error.message)
@@ -1959,13 +2027,15 @@ app.get('/api/analysis/export/requests', requireDataManager, async (req, res) =>
       return res.status(500).json({ success: false, message: '申请数据表初始化失败，请稍后重试' })
     }
     const status = cleanRequestField(req.query.status, 20) || 'pending'
-    let sql = 'SELECT * FROM trend_analysis_requests'
+    let sql = `SELECT r.*, d.spec AS drug_spec
+      FROM trend_analysis_requests r
+      LEFT JOIN drugs d ON d.id = r.drug_id`
     const params = []
     if (status !== 'all') {
-      sql += ' WHERE status = ?'
+      sql += ' WHERE r.status = ?'
       params.push(status)
     }
-    sql += ' ORDER BY created_at DESC, id DESC'
+    sql += ' ORDER BY r.created_at DESC, r.id DESC'
     const [rows] = await pool.execute(sql, params)
     res.json({ success: true, data: rows })
   } catch (error) {
@@ -2034,7 +2104,7 @@ app.post('/api/analysis/export', async (req, res) => {
     const { drug, projectNames, coverage } = plan
     const now = new Date()
     const dateStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
-    const safeName = String(drug.name || '趋势分析').replace(/[\\/:*?"<>|]/g, '_').trim() || '趋势分析'
+    const fileName = buildTrendReportFileName({ drugName: drug.name, drugSpec: drug.spec, dateStr })
     const canAnalyze = isDataManagerRole(req.user.role)
 
     // 已分析过的品种+日期覆盖范围，直接下载服务器保存的 Excel，不再调用 AI 分析
@@ -2042,7 +2112,7 @@ app.post('/api/analysis/export', async (req, res) => {
       const record = plan.cachedRecord
       try {
         const cachedBuffer = await fs.promises.readFile(record.file_path)
-        const cachedFileName = record.file_name || `趋势分析-${safeName}-${dateStr}.xlsx`
+        const cachedFileName = buildTrendDisplayFileName({ ...record, drug_name: drug.name, drug_spec: drug.spec })
         return sendTrendWorkbook(res, cachedBuffer, cachedFileName, dateStr)
       } catch (e) {
         console.warn('读取趋势分析缓存文件失败，将重新生成:', e.message)
@@ -2084,12 +2154,15 @@ app.post('/api/analysis/export', async (req, res) => {
     })
 
     const buffer = await buildTrendReportWorkbook({ projects: results })
-    const fileName = `趋势分析-${safeName}-${dateStr}.xlsx`
 
-    // 同步保存一份 Excel 到服务器 uploads/trend-reports 目录，并记录品种、覆盖日期与文件地址
+    // 同步保存一份 Excel 到服务器 uploads/trend-reports 目录；路径按品种ID+覆盖日期唯一，避免同名不同规格文件互相覆盖
     const saveDir = path.join(__dirname, '../uploads/trend-reports')
     await fs.promises.mkdir(saveDir, { recursive: true })
-    const savedPath = path.join(saveDir, fileName)
+    const savedPath = buildTrendStoragePath(saveDir, {
+      drugId: drug.id,
+      dateFrom: coverage.dateFrom,
+      dateTo: coverage.dateTo
+    })
     await fs.promises.writeFile(savedPath, buffer)
     await saveTrendAiAnalysesRecord({
       drugId: drug.id,
@@ -2420,10 +2493,12 @@ app.get('/api/notifications/summary', async (req, res) => {
       )
       analysisPendingCount = Number(analysisCountRow?.cnt || 0)
       const [rows] = await pool.execute(
-        `SELECT id, drug_id, drug_name, date_from, date_to, requester, requester_name, remark, created_at
-         FROM trend_analysis_requests
-         WHERE status = 'pending'
-         ORDER BY created_at DESC, id DESC
+        `SELECT r.id, r.drug_id, r.drug_name, r.date_from, r.date_to, r.requester, r.requester_name,
+                r.remark, r.created_at, d.spec AS drug_spec
+         FROM trend_analysis_requests r
+         LEFT JOIN drugs d ON d.id = r.drug_id
+         WHERE r.status = 'pending'
+         ORDER BY r.created_at DESC, r.id DESC
          LIMIT 20`
       )
       for (const r of rows) {
@@ -2438,7 +2513,7 @@ app.get('/api/notifications/summary', async (req, res) => {
           key: `analysis-${r.id}`,
           category: 'analysis',
           id: r.id,
-          title: `趋势分析申请：${r.drug_name || '未知品种'}`,
+          title: `趋势分析申请：${r.drug_name || '未知品种'}${r.drug_spec ? `（${r.drug_spec}）` : ''}`,
           description: `申请人：${r.requester_name || r.requester || '-'} · ${range}`,
           created_at: r.created_at || null,
           target: '/data'
