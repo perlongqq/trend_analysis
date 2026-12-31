@@ -383,6 +383,16 @@ export function testAiConnection(data) {
   return request('/ai/test', { method: 'POST', body: JSON.stringify(data) })
 }
 
+// 查询趋势分析是否已有可复用的 Excel 缓存
+export function checkTrendExportCache(payload = {}) {
+  const params = {}
+  if (payload.drugId) params.drugId = payload.drugId
+  else if (payload.drugName) params.drugName = payload.drugName
+  if (payload.dateFrom) params.dateFrom = payload.dateFrom
+  if (payload.dateTo) params.dateTo = payload.dateTo
+  return request('/analysis/export/cache?' + new URLSearchParams(params).toString())
+}
+
 // 导出趋势分析 Excel 报告（含趋势图与 AI 分析）
 export async function exportTrendReport(payload) {
   const res = await fetch(BASE + '/analysis/export', {

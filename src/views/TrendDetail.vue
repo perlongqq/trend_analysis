@@ -149,7 +149,7 @@ import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
 import BatchDataModal from '../components/BatchDataModal.vue'
 import LoadingOverlay from '../components/LoadingOverlay.vue'
-import { fetchAnalysis, authFetch, exportTrendReport } from '../utils/api.js'
+import { fetchAnalysis, authFetch, exportTrendReport, checkTrendExportCache } from '../utils/api.js'
 import { buildTrendChartImage } from '../utils/trendChart.js'
 
 const router = useRouter()
@@ -438,40 +438,50 @@ async function mapWithLimit(items, limit, worker) {
 
 async function exportReport() {
   if (exporting.value) return
-  const projectNames = [...projectTabs.value]
-  if (!projectNames.length) {
-    alert('未找到该品种的检验项目')
-    return
-  }
   exporting.value = true
   try {
     await withPageLoading(async () => {
       const drugId = route.query.drugId
       const drugName = route.query.drug
-      const chartImages = {}
-      await mapWithLimit(projectNames, 4, async (name) => {
-        try {
-          const res = await fetchAnalysis(
-            { drugId, drugName },
-            name,
-            dateFrom.value || undefined,
-            dateTo.value || undefined
-          )
-          if (res.success && res.data) {
-            const image = await buildTrendChartImage(res.data)
-            if (image) chartImages[name] = image
-          }
-        } catch (e) {
-          console.warn(`生成项目「${name}」趋势图失败:`, e)
-        }
-      })
-      const { blob, fileName } = await exportTrendReport({
+      const exportParams = {
         drugId,
         drugName,
         dateFrom: dateFrom.value || undefined,
-        dateTo: dateTo.value || undefined,
-        chartImages
-      })
+        dateTo: dateTo.value || undefined
+      }
+
+      // 已有该品种+覆盖日期的分析 Excel 时，直接下载缓存文件，跳过图表生成和 AI 分析
+      let cacheHit = false
+      try {
+        const check = await checkTrendExportCache(exportParams)
+        cacheHit = !!(check && check.success && check.data && check.data.hit)
+      } catch (e) {
+        console.warn('检查趋势分析缓存失败，将重新生成:', e)
+      }
+
+      const chartImages = {}
+      if (!cacheHit) {
+        const projectNames = [...projectTabs.value]
+        if (!projectNames.length) throw new Error('未找到该品种的检验项目')
+        await mapWithLimit(projectNames, 4, async (name) => {
+          try {
+            const res = await fetchAnalysis(
+              { drugId, drugName },
+              name,
+              dateFrom.value || undefined,
+              dateTo.value || undefined
+            )
+            if (res.success && res.data) {
+              const image = await buildTrendChartImage(res.data)
+              if (image) chartImages[name] = image
+            }
+          } catch (e) {
+            console.warn(`生成项目「${name}」趋势图失败:`, e)
+          }
+        })
+      }
+
+      const { blob, fileName } = await exportTrendReport({ ...exportParams, chartImages })
       triggerDownload(blob, fileName)
     }, {
       title: '正在生成趋势分析报告',

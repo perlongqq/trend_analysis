@@ -1225,118 +1225,131 @@ function buildLocalTrendSummary(data, reason) {
   ].join('\n')
 }
 
-let trendAiCacheTableReady = false
-let trendAiCacheTablePromise = null
+let trendAiTableReady = false
+let trendAiTablePromise = null
 
-async function ensureTrendAiCacheTable() {
-  if (trendAiCacheTableReady) return true
-  if (trendAiCacheTablePromise) return trendAiCacheTablePromise
-  trendAiCacheTablePromise = (async () => {
+async function ensureTrendAiAnalysesTable() {
+  if (trendAiTableReady) return true
+  if (trendAiTablePromise) return trendAiTablePromise
+  trendAiTablePromise = (async () => {
     try {
+      const [tables] = await pool.execute("SHOW TABLES LIKE 'trend_ai_analyses'")
+      if (tables.length) {
+        const [cols] = await pool.execute('SHOW COLUMNS FROM trend_ai_analyses')
+        const names = new Set(cols.map(c => c.Field))
+        const required = ['drug_id', 'drug_name', 'date_from', 'date_to', 'file_path', 'file_name', 'created_at']
+        const deprecated = ['analysis', 'cache_key', 'project_name', 'model']
+        const missing = required.filter(n => !names.has(n))
+        const hasDeprecated = deprecated.some(n => names.has(n))
+        // 旧版按分析内容缓存，升级为按品种+覆盖日期缓存 Excel 文件，旧表直接重建
+        if (missing.length || hasDeprecated) {
+          await pool.execute('DROP TABLE IF EXISTS trend_ai_analyses')
+        }
+      }
       await pool.execute(`CREATE TABLE IF NOT EXISTS trend_ai_analyses (
         id int NOT NULL AUTO_INCREMENT,
-        cache_key char(64) NOT NULL,
-        drug_id int DEFAULT NULL,
+        drug_id int NOT NULL,
         drug_name varchar(255) DEFAULT NULL,
-        project_name varchar(255) NOT NULL,
-        date_from varchar(20) DEFAULT NULL,
-        date_to varchar(20) DEFAULT NULL,
-        model varchar(120) DEFAULT NULL,
-        analysis mediumtext NOT NULL,
+        date_from varchar(20) NOT NULL DEFAULT '',
+        date_to varchar(20) NOT NULL DEFAULT '',
+        file_path varchar(1024) NOT NULL,
+        file_name varchar(255) NOT NULL,
         created_at datetime NOT NULL,
-        last_used_at datetime DEFAULT NULL,
+        updated_at datetime DEFAULT NULL,
         PRIMARY KEY (id),
-        UNIQUE KEY uk_trend_ai_cache_key (cache_key),
-        KEY idx_trend_ai_cache_project (drug_id, project_name)
+        UNIQUE KEY uk_trend_ai_drug_dates (drug_id, date_from, date_to),
+        KEY idx_trend_ai_drug (drug_id)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`)
-      trendAiCacheTableReady = true
+      trendAiTableReady = true
       return true
     } catch (e) {
-      console.warn('ensureTrendAiCacheTable failed:', e.message)
+      console.warn('ensureTrendAiAnalysesTable failed:', e.message)
       return false
     } finally {
-      trendAiCacheTablePromise = null
+      trendAiTablePromise = null
     }
   })()
-  return trendAiCacheTablePromise
+  return trendAiTablePromise
 }
+ensureTrendAiAnalysesTable()
 
-async function getTrendAiCache(cacheKey) {
-  if (!cacheKey) return null
-  const ready = await ensureTrendAiCacheTable()
+async function findTrendAiAnalysesRecord(drugId, dateFrom, dateTo) {
+  const ready = await ensureTrendAiAnalysesTable()
   if (!ready) return null
   try {
-    const [rows] = await pool.execute('SELECT * FROM trend_ai_analyses WHERE cache_key = ? LIMIT 1', [cacheKey])
-    if (!rows.length) return null
-    pool.execute('UPDATE trend_ai_analyses SET last_used_at = ? WHERE id = ?', [nowUTC(), rows[0].id]).catch(() => {})
-    return rows[0]
+    const [rows] = await pool.execute(
+      'SELECT * FROM trend_ai_analyses WHERE drug_id = ? AND date_from = ? AND date_to = ? LIMIT 1',
+      [drugId, String(dateFrom || ''), String(dateTo || '')]
+    )
+    return rows[0] || null
   } catch (e) {
-    console.warn('getTrendAiCache failed:', e.message)
+    console.warn('findTrendAiAnalysesRecord failed:', e.message)
     return null
   }
 }
 
-async function saveTrendAiCache({ cacheKey, drugId, drugName, projectName, dateFrom, dateTo, model, analysis }) {
-  if (!cacheKey || !analysis) return
-  const ready = await ensureTrendAiCacheTable()
+async function saveTrendAiAnalysesRecord({ drugId, drugName, dateFrom, dateTo, filePath, fileName }) {
+  const ready = await ensureTrendAiAnalysesTable()
   if (!ready) return
   const now = nowUTC()
   try {
     await pool.execute(`INSERT INTO trend_ai_analyses
-      (cache_key, drug_id, drug_name, project_name, date_from, date_to, model, analysis, created_at, last_used_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (drug_id, drug_name, date_from, date_to, file_path, file_name, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON DUPLICATE KEY UPDATE
-        drug_id = VALUES(drug_id),
         drug_name = VALUES(drug_name),
-        project_name = VALUES(project_name),
-        date_from = VALUES(date_from),
-        date_to = VALUES(date_to),
-        model = VALUES(model),
-        analysis = VALUES(analysis),
+        file_path = VALUES(file_path),
+        file_name = VALUES(file_name),
         created_at = VALUES(created_at),
-        last_used_at = VALUES(last_used_at)`,
-      [cacheKey, drugId ?? null, drugName ?? null, projectName ?? '', dateFrom || null, dateTo || null, model || null, analysis, now, now])
+        updated_at = VALUES(updated_at)`,
+      [drugId, drugName || '', String(dateFrom || ''), String(dateTo || ''), filePath, fileName, now, now]
+    )
   } catch (e) {
-    console.warn('saveTrendAiCache failed:', e.message)
+    console.warn('saveTrendAiAnalysesRecord failed:', e.message)
   }
 }
 
-function formatAiCacheTime(value) {
-  if (!value) return new Date().toLocaleString('zh-CN', { hour12: false })
-  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value)) {
-    const d = new Date(value.replace(' ', 'T') + 'Z')
-    if (!isNaN(d.getTime())) return d.toLocaleString('zh-CN', { hour12: false })
+function formatCoverageDate(value) {
+  if (!value) return ''
+  if (typeof value === 'string') return value.slice(0, 10)
+  const d = new Date(value)
+  if (isNaN(d.getTime())) return String(value).slice(0, 10)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+async function getTrendCoverageDates(drugId, projectNames, dateFrom, dateTo) {
+  if (!projectNames.length) return { dateFrom: '', dateTo: '' }
+  const placeholders = projectNames.map(() => '?').join(',')
+  let sql = `
+    SELECT MIN(td.report_date) AS min_date, MAX(td.report_date) AS max_date
+    FROM test_data td
+    JOIN test_items ti ON ti.id = td.test_item_id
+    WHERE td.drug_id = ? AND ti.name IN (${placeholders})
+  `
+  const params = [drugId, ...projectNames]
+  if (dateFrom) { sql += ' AND td.report_date >= ?'; params.push(dateFrom) }
+  if (dateTo) { sql += ' AND td.report_date <= ?'; params.push(dateTo) }
+  try {
+    const [rows] = await pool.execute(sql, params)
+    return {
+      dateFrom: formatCoverageDate(rows[0]?.min_date),
+      dateTo: formatCoverageDate(rows[0]?.max_date)
+    }
+  } catch (e) {
+    console.warn('getTrendCoverageDates failed:', e.message)
+    return { dateFrom: '', dateTo: '' }
   }
-  const d = value instanceof Date ? value : new Date(value)
-  return isNaN(d.getTime()) ? String(value) : d.toLocaleString('zh-CN', { hour12: false })
 }
 
 const TREND_AI_SYSTEM_PROMPT = '你是药品检验实验室的质量趋势分析专家，擅长依据检验数据判断趋势、OOT 异常和质量风险。仅依据给定数据进行分析，不编造事实，用简体中文输出。'
 
-async function requestTrendAiAnalysis(data, projectName, context = {}) {
+async function requestTrendAiAnalysis(data, projectName) {
   const cfg = loadConfig()
   const { model } = resolveAiConfig(cfg)
   const generatedAt = new Date().toLocaleString('zh-CN', { hour12: false })
-  const userPrompt = buildTrendAnalysisPrompt(data, projectName)
-  const cacheKey = crypto.createHash('sha256')
-    .update(`${model}\n${TREND_AI_SYSTEM_PROMPT}\n${userPrompt}`)
-    .digest('hex')
-
-  // 相同品种、项目且分析输入数据一致时，复用服务器缓存的分析结果，避免重复消耗 token
-  const cached = await getTrendAiCache(cacheKey)
-  if (cached && cached.analysis) {
-    return {
-      analysis: cached.analysis,
-      error: '',
-      model: cached.model || model,
-      generatedAt: formatAiCacheTime(cached.created_at),
-      cached: true
-    }
-  }
-
   const messages = [
     { role: 'system', content: TREND_AI_SYSTEM_PROMPT },
-    { role: 'user', content: userPrompt }
+    { role: 'user', content: buildTrendAnalysisPrompt(data, projectName) }
   ]
   try {
     const result = await callAiChat(cfg, messages, { maxTokens: 1600, temperature: 0.2, timeoutMs: 90000 })
@@ -1344,16 +1357,6 @@ async function requestTrendAiAnalysis(data, projectName, context = {}) {
       return { analysis: buildLocalTrendSummary(data, result.error), error: result.error, model, generatedAt, cached: false }
     }
     const analysis = result.content.trim().slice(0, 20000)
-    await saveTrendAiCache({
-      cacheKey,
-      drugId: context.drugId,
-      drugName: context.drugName || data.drug?.name || '',
-      projectName,
-      dateFrom: context.dateFrom,
-      dateTo: context.dateTo,
-      model,
-      analysis
-    })
     return { analysis, error: '', model, generatedAt, cached: false }
   } catch (e) {
     const reason = e.message || '请求异常'
@@ -1686,14 +1689,77 @@ async function listDrugProjects({ drugId, drugName }) {
   return { success: false, message: '该品种暂无可导出的检验项目数据' }
 }
 
+async function buildTrendExportPlan({ drugId, drugName, dateFrom, dateTo }) {
+  const resolved = await listDrugProjects({ drugId, drugName })
+  if (!resolved.success) return resolved
+  const { drug, projects: projectNames } = resolved
+  const coverage = await getTrendCoverageDates(drug.id, projectNames, dateFrom, dateTo)
+  const record = await findTrendAiAnalysesRecord(drug.id, coverage.dateFrom, coverage.dateTo)
+  let cachedRecord = null
+  if (record && record.file_path) {
+    try {
+      const stat = await fs.promises.stat(record.file_path)
+      if (stat.isFile() && stat.size > 100) cachedRecord = record
+    } catch {}
+  }
+  return { success: true, drug, projectNames, coverage, cachedRecord }
+}
+
+function sendTrendWorkbook(res, buffer, fileName, dateStr) {
+  const encoded = encodeURIComponent(fileName)
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  res.setHeader('Content-Disposition', `attachment; filename="trend_analysis_${dateStr}.xlsx"; filename*=UTF-8''${encoded}`)
+  res.setHeader('Content-Length', buffer.length)
+  res.send(buffer)
+}
+
+// 查询该品种+日期覆盖范围是否已有趋势分析 Excel
+app.get('/api/analysis/export/cache', async (req, res) => {
+  try {
+    const plan = await buildTrendExportPlan(req.query || {})
+    if (!plan.success) return res.json({ success: false, message: plan.message })
+    res.json({
+      success: true,
+      data: {
+        hit: !!plan.cachedRecord,
+        drug_id: plan.drug.id,
+        drug_name: plan.drug.name,
+        date_from: plan.coverage.dateFrom,
+        date_to: plan.coverage.dateTo,
+        file_name: plan.cachedRecord?.file_name || '',
+        created_at: plan.cachedRecord?.created_at || null
+      }
+    })
+  } catch (error) {
+    console.error('/api/analysis/export/cache error:', error.message)
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
 // 导出趋势分析 Excel 报告（该品种所有项目各占一个工作表，含趋势图与 AI 分析）
 app.post('/api/analysis/export', async (req, res) => {
   try {
     const { drugId, drugName, dateFrom, dateTo, chartImages, chartImage, projectName: legacyProjectName } = req.body || {}
-    const resolved = await listDrugProjects({ drugId, drugName })
-    if (!resolved.success) return res.status(400).json({ success: false, message: resolved.message })
+    const plan = await buildTrendExportPlan({ drugId, drugName, dateFrom, dateTo })
+    if (!plan.success) return res.status(400).json({ success: false, message: plan.message })
 
-    const { drug, projects: projectNames } = resolved
+    const { drug, projectNames, coverage } = plan
+    const now = new Date()
+    const dateStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
+    const safeName = String(drug.name || '趋势分析').replace(/[\\/:*?"<>|]/g, '_').trim() || '趋势分析'
+
+    // 已分析过的品种+日期覆盖范围，直接下载服务器保存的 Excel，不再调用 AI 分析
+    if (plan.cachedRecord) {
+      const record = plan.cachedRecord
+      try {
+        const cachedBuffer = await fs.promises.readFile(record.file_path)
+        const cachedFileName = record.file_name || `趋势分析-${safeName}-${dateStr}.xlsx`
+        return sendTrendWorkbook(res, cachedBuffer, cachedFileName, dateStr)
+      } catch (e) {
+        console.warn('读取趋势分析缓存文件失败，将重新生成:', e.message)
+      }
+    }
+
     const imageMap = (chartImages && typeof chartImages === 'object' && !Array.isArray(chartImages)) ? { ...chartImages } : {}
     if (typeof chartImage === 'string' && legacyProjectName && !imageMap[legacyProjectName]) {
       imageMap[legacyProjectName] = chartImage
@@ -1714,28 +1780,29 @@ app.post('/api/analysis/export', async (req, res) => {
             ootRule: loadConfig().ootRule || '3sd'
           }
       const chartBuffer = decodeChartImage(imageMap[projectName])
-      const ai = await requestTrendAiAnalysis(data, projectName, { drugId: drug.id, drugName: drug.name, dateFrom, dateTo })
+      const ai = await requestTrendAiAnalysis(data, projectName)
       if (ai.error) console.warn(`Trend export AI fallback [${drug.name}/${projectName}]:`, ai.error)
       return { projectName, data, ai, chartBuffer }
     })
 
     const buffer = await buildTrendReportWorkbook({ projects: results })
-
-    const safeName = String(drug.name || '趋势分析').replace(/[\\/:*?"<>|]/g, '_').trim() || '趋势分析'
-    const now = new Date()
-    const dateStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
     const fileName = `趋势分析-${safeName}-${dateStr}.xlsx`
-    const encoded = encodeURIComponent(fileName)
 
-    // 同步保存一份 Excel 到服务器 uploads/trend-reports 目录
+    // 同步保存一份 Excel 到服务器 uploads/trend-reports 目录，并记录品种、覆盖日期与文件地址
     const saveDir = path.join(__dirname, '../uploads/trend-reports')
     await fs.promises.mkdir(saveDir, { recursive: true })
-    await fs.promises.writeFile(path.join(saveDir, fileName), buffer)
+    const savedPath = path.join(saveDir, fileName)
+    await fs.promises.writeFile(savedPath, buffer)
+    await saveTrendAiAnalysesRecord({
+      drugId: drug.id,
+      drugName: drug.name,
+      dateFrom: coverage.dateFrom,
+      dateTo: coverage.dateTo,
+      filePath: savedPath,
+      fileName
+    })
 
-    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-    res.setHeader('Content-Disposition', `attachment; filename="trend_analysis_${dateStr}.xlsx"; filename*=UTF-8''${encoded}`)
-    res.setHeader('Content-Length', buffer.length)
-    res.send(buffer)
+    sendTrendWorkbook(res, buffer, fileName, dateStr)
   } catch (error) {
     console.error('/api/analysis/export error:', error.message)
     res.status(500).json({ success: false, message: '导出失败：' + error.message })
