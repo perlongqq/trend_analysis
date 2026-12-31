@@ -393,6 +393,29 @@ export function checkTrendExportCache(payload = {}) {
   return request('/analysis/export/cache?' + new URLSearchParams(params).toString())
 }
 
+// 下载服务器中已分析的某个趋势分析文件
+export function downloadTrendExportRecord(id) {
+  return authDownload(`/api/analysis/export/records/${encodeURIComponent(id)}/download`)
+}
+
+// 普通用户提交趋势分析申请
+export function createTrendAnalysisRequest(payload) {
+  return request('/analysis/export/requests', { method: 'POST', body: JSON.stringify(payload || {}) })
+}
+
+// 管理员/数据管理员查询趋势分析申请
+export function fetchTrendAnalysisRequests(status = 'pending') {
+  return request(`/analysis/export/requests?status=${encodeURIComponent(status)}`)
+}
+
+export function approveTrendAnalysisRequest(id, remark = '') {
+  return request(`/analysis/export/requests/${id}/approve`, { method: 'POST', body: JSON.stringify({ remark }) })
+}
+
+export function rejectTrendAnalysisRequest(id, remark = '') {
+  return request(`/analysis/export/requests/${id}/reject`, { method: 'POST', body: JSON.stringify({ remark }) })
+}
+
 // 导出趋势分析 Excel 报告（含趋势图与 AI 分析）
 export async function exportTrendReport(payload) {
   const res = await fetch(BASE + '/analysis/export', {

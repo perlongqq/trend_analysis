@@ -62,6 +62,11 @@ function requireDataManager(req, res, next) {
   next()
 }
 
+function getRequestUserName(user) {
+  if (!user) return ''
+  return String(user.real_name || user.username || '').trim()
+}
+
 let dbConfig = {
   host: '172.18.0.5',
   user: 'root',
@@ -900,10 +905,11 @@ app.get('/api/test-data/ledger', async (req, res) => {
 // 新增检验数据
 app.post('/api/test-data', requireDataManager, async (req, res) => {
   try {
-    const { drug_id, test_item_id, batch_number, report_number, sampling_date, report_date, packaging_spec, representative_quantity, manufacturer, result, tester } = req.body
+    const { drug_id, test_item_id, batch_number, report_number, sampling_date, report_date, packaging_spec, representative_quantity, manufacturer, result } = req.body
+    const uploader = getRequestUserName(req.user) || req.user.username || '未知'
     const [r] = await pool.execute(
       'INSERT INTO test_data (drug_id, test_item_id, batch_number, report_number, sampling_date, report_date, packaging_spec, representative_quantity, manufacturer, result, tester, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-      [drug_id, test_item_id, batch_number, report_number || null, sampling_date || null, report_date || null, packaging_spec || null, representative_quantity || null, manufacturer || null, result, tester || 'admin', 'pass']
+      [drug_id, test_item_id, batch_number, report_number || null, sampling_date || null, report_date || null, packaging_spec || null, representative_quantity || null, manufacturer || null, result, uploader, 'pass']
     )
     res.json({ success: true, id: r.insertId })
   } catch (error) {
@@ -1306,6 +1312,133 @@ async function saveTrendAiAnalysesRecord({ drugId, drugName, dateFrom, dateTo, f
     )
   } catch (e) {
     console.warn('saveTrendAiAnalysesRecord failed:', e.message)
+  }
+}
+
+async function listTrendAiAnalysesRecords(drugId) {
+  const ready = await ensureTrendAiAnalysesTable()
+  if (!ready) return []
+  try {
+    const [rows] = await pool.execute(
+      `SELECT id, drug_id, drug_name, date_from, date_to, file_path, file_name, created_at, updated_at
+       FROM trend_ai_analyses WHERE drug_id = ?
+       ORDER BY date_to DESC, date_from DESC, id DESC`,
+      [drugId]
+    )
+    const list = []
+    for (const r of rows) {
+      if (!r.file_path) continue
+      try {
+        const stat = await fs.promises.stat(r.file_path)
+        if (stat.isFile() && stat.size > 100) {
+          list.push({
+            id: r.id,
+            drug_id: r.drug_id,
+            drug_name: r.drug_name || '',
+            date_from: r.date_from || '',
+            date_to: r.date_to || '',
+            file_name: r.file_name || '',
+            created_at: r.created_at || null,
+            updated_at: r.updated_at || null,
+            file_size: stat.size
+          })
+        }
+      } catch {}
+    }
+    return list
+  } catch (e) {
+    console.warn('listTrendAiAnalysesRecords failed:', e.message)
+    return []
+  }
+}
+
+let trendAnalysisRequestsTableReady = false
+let trendAnalysisRequestsTablePromise = null
+
+async function ensureTrendAnalysisRequestsTable() {
+  if (trendAnalysisRequestsTableReady) return true
+  if (trendAnalysisRequestsTablePromise) return trendAnalysisRequestsTablePromise
+  trendAnalysisRequestsTablePromise = (async () => {
+    try {
+      await pool.execute(`CREATE TABLE IF NOT EXISTS trend_analysis_requests (
+        id int NOT NULL AUTO_INCREMENT,
+        drug_id int NOT NULL,
+        drug_name varchar(255) DEFAULT NULL,
+        date_from varchar(20) NOT NULL DEFAULT '',
+        date_to varchar(20) NOT NULL DEFAULT '',
+        requester varchar(50) NOT NULL,
+        requester_name varchar(50) DEFAULT NULL,
+        remark varchar(500) DEFAULT NULL,
+        status varchar(20) NOT NULL DEFAULT 'pending',
+        handled_by varchar(50) DEFAULT NULL,
+        handled_name varchar(50) DEFAULT NULL,
+        handle_remark varchar(500) DEFAULT NULL,
+        handled_at datetime DEFAULT NULL,
+        created_at datetime NOT NULL,
+        PRIMARY KEY (id),
+        KEY idx_trend_req_drug (drug_id),
+        KEY idx_trend_req_status (status),
+        KEY idx_trend_req_requester (requester)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`)
+      trendAnalysisRequestsTableReady = true
+      return true
+    } catch (e) {
+      console.warn('ensureTrendAnalysisRequestsTable failed:', e.message)
+      return false
+    } finally {
+      trendAnalysisRequestsTablePromise = null
+    }
+  })()
+  return trendAnalysisRequestsTablePromise
+}
+ensureTrendAnalysisRequestsTable()
+
+function normalizeRequestDate(value) {
+  if (value === undefined || value === null) return ''
+  const s = String(value).trim()
+  if (!s) return ''
+  const m = s.match(/^(\d{4})[-/.]?(\d{2})[-/.]?(\d{2})/)
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`
+  return s.slice(0, 20)
+}
+
+async function findPendingTrendRequest(drugId, username) {
+  const ready = await ensureTrendAnalysisRequestsTable()
+  if (!ready) return null
+  try {
+    const [rows] = await pool.execute(
+      `SELECT id, drug_id, drug_name, date_from, date_to, requester, requester_name, remark, status, created_at
+       FROM trend_analysis_requests
+       WHERE drug_id = ? AND requester = ? AND status = 'pending'
+       ORDER BY id DESC LIMIT 1`,
+      [drugId, username]
+    )
+    return rows[0] || null
+  } catch (e) {
+    console.warn('findPendingTrendRequest failed:', e.message)
+    return null
+  }
+}
+
+async function completeMatchingTrendRequests({ drugId, dateFrom, dateTo, user, remark }) {
+  try {
+    if (!(await ensureTrendAnalysisRequestsTable())) return
+    await pool.execute(
+      `UPDATE trend_analysis_requests
+       SET status = 'approved', handled_at = ?, handled_by = ?, handled_name = ?, handle_remark = ?
+       WHERE drug_id = ? AND status = 'pending' AND date_from = ? AND date_to = ?`,
+      [
+        nowUTC(),
+        user?.username || '',
+        getRequestUserName(user) || null,
+        remark || '已生成趋势分析报告',
+        drugId,
+        normalizeRequestDate(dateFrom),
+        normalizeRequestDate(dateTo)
+      ]
+    )
+  } catch (e) {
+    console.warn('completeMatchingTrendRequests failed:', e.message)
   }
 }
 
@@ -1713,11 +1846,13 @@ function sendTrendWorkbook(res, buffer, fileName, dateStr) {
   res.send(buffer)
 }
 
-// 查询该品种+日期覆盖范围是否已有趋势分析 Excel
+// 查询该品种+日期覆盖范围是否已有趋势分析 Excel，并返回该品种全部已分析文件
 app.get('/api/analysis/export/cache', async (req, res) => {
   try {
     const plan = await buildTrendExportPlan(req.query || {})
     if (!plan.success) return res.json({ success: false, message: plan.message })
+    const records = await listTrendAiAnalysesRecords(plan.drug.id)
+    const pendingRequest = await findPendingTrendRequest(plan.drug.id, req.user.username)
     res.json({
       success: true,
       data: {
@@ -1727,11 +1862,164 @@ app.get('/api/analysis/export/cache', async (req, res) => {
         date_from: plan.coverage.dateFrom,
         date_to: plan.coverage.dateTo,
         file_name: plan.cachedRecord?.file_name || '',
-        created_at: plan.cachedRecord?.created_at || null
+        created_at: plan.cachedRecord?.created_at || null,
+        can_analyze: isDataManagerRole(req.user.role),
+        records,
+        pending_request: pendingRequest || null
       }
     })
   } catch (error) {
     console.error('/api/analysis/export/cache error:', error.message)
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 下载服务器中已分析的某个趋势分析文件
+app.get('/api/analysis/export/records/:id/download', async (req, res) => {
+  try {
+    const ready = await ensureTrendAiAnalysesTable()
+    if (!ready) return res.status(500).json({ success: false, message: '分析记录表不可用，请稍后重试' })
+    const [rows] = await pool.execute('SELECT * FROM trend_ai_analyses WHERE id = ? LIMIT 1', [req.params.id])
+    const record = rows[0]
+    if (!record || !record.file_path) return res.status(404).json({ success: false, message: '未找到该分析文件' })
+    let buffer
+    try {
+      buffer = await fs.promises.readFile(record.file_path)
+    } catch {
+      return res.status(404).json({ success: false, message: '分析文件已不存在，请联系管理员重新生成' })
+    }
+    const now = new Date()
+    const dateStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
+    const fileName = record.file_name || `趋势分析-${String(record.drug_name || '品种').replace(/[\\/:*?"<>|]/g, '_')}-${dateStr}.xlsx`
+    sendTrendWorkbook(res, buffer, fileName, dateStr)
+  } catch (error) {
+    console.error('/api/analysis/export/records/:id/download error:', error.message)
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 普通用户提交趋势分析申请（由管理员或数据管理员处理）
+app.post('/api/analysis/export/requests', async (req, res) => {
+  try {
+    if (!(await ensureTrendAnalysisRequestsTable())) {
+      return res.status(500).json({ success: false, message: '申请数据表初始化失败，请稍后重试' })
+    }
+    const { drugId, drugName, dateFrom, dateTo, remark } = req.body || {}
+    const plan = await buildTrendExportPlan({ drugId, drugName, dateFrom, dateTo })
+    if (!plan.success) return res.status(400).json({ success: false, message: plan.message })
+    const drug = plan.drug
+    const df = normalizeRequestDate(dateFrom)
+    const dt = normalizeRequestDate(dateTo)
+    const requester = String(req.user.username || '')
+    const [existing] = await pool.execute(
+      `SELECT id, date_from, date_to, created_at
+       FROM trend_analysis_requests
+       WHERE drug_id = ? AND requester = ? AND status = 'pending' AND date_from = ? AND date_to = ?
+       ORDER BY id DESC LIMIT 1`,
+      [drug.id, requester, df, dt]
+    )
+    if (existing.length) {
+      return res.json({
+        success: true,
+        message: '该品种的分析申请已提交，正在等待管理员或数据管理员处理',
+        data: { id: existing[0].id, already: true }
+      })
+    }
+    const cleanRemark = cleanRequestField(remark, 500)
+    const [r] = await pool.execute(
+      `INSERT INTO trend_analysis_requests
+       (drug_id, drug_name, date_from, date_to, requester, requester_name, remark, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+      [
+        drug.id,
+        drug.name || '',
+        df,
+        dt,
+        requester,
+        getRequestUserName(req.user) || requester,
+        cleanRemark || null,
+        nowUTC()
+      ]
+    )
+    res.json({
+      success: true,
+      message: '分析申请已提交，管理员或数据管理员处理后即可下载分析文件',
+      data: { id: r.insertId }
+    })
+  } catch (error) {
+    console.error('/api/analysis/export/requests POST error:', error.message)
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// 管理员/数据管理员查询趋势分析申请列表
+app.get('/api/analysis/export/requests', requireDataManager, async (req, res) => {
+  try {
+    if (!(await ensureTrendAnalysisRequestsTable())) {
+      return res.status(500).json({ success: false, message: '申请数据表初始化失败，请稍后重试' })
+    }
+    const status = cleanRequestField(req.query.status, 20) || 'pending'
+    let sql = 'SELECT * FROM trend_analysis_requests'
+    const params = []
+    if (status !== 'all') {
+      sql += ' WHERE status = ?'
+      params.push(status)
+    }
+    sql += ' ORDER BY created_at DESC, id DESC'
+    const [rows] = await pool.execute(sql, params)
+    res.json({ success: true, data: rows })
+  } catch (error) {
+    console.error('/api/analysis/export/requests GET error:', error.message)
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.get('/api/analysis/export/requests/pending-count', requireDataManager, async (req, res) => {
+  try {
+    if (!(await ensureTrendAnalysisRequestsTable())) return res.json({ success: true, data: { pendingCount: 0 } })
+    const [[{ pendingCount }]] = await pool.execute(
+      "SELECT COUNT(*) AS pendingCount FROM trend_analysis_requests WHERE status = 'pending'"
+    )
+    res.json({ success: true, data: { pendingCount } })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.post('/api/analysis/export/requests/:id/approve', requireDataManager, async (req, res) => {
+  try {
+    if (!(await ensureTrendAnalysisRequestsTable())) {
+      return res.status(500).json({ success: false, message: '申请数据表初始化失败，请稍后重试' })
+    }
+    const remark = cleanRequestField(req.body && req.body.remark, 500)
+    const [result] = await pool.execute(
+      `UPDATE trend_analysis_requests
+       SET status = 'approved', handled_at = ?, handled_by = ?, handled_name = ?, handle_remark = ?
+       WHERE id = ? AND status = 'pending'`,
+      [nowUTC(), req.user.username, getRequestUserName(req.user) || null, remark || '已处理', req.params.id]
+    )
+    if (!result.affectedRows) return res.json({ success: false, message: '申请不存在或已处理' })
+    res.json({ success: true, message: '已标记为已处理' })
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+app.post('/api/analysis/export/requests/:id/reject', requireDataManager, async (req, res) => {
+  try {
+    if (!(await ensureTrendAnalysisRequestsTable())) {
+      return res.status(500).json({ success: false, message: '申请数据表初始化失败，请稍后重试' })
+    }
+    const remark = cleanRequestField(req.body && req.body.remark, 500)
+    const [result] = await pool.execute(
+      `UPDATE trend_analysis_requests
+       SET status = 'rejected', handled_at = ?, handled_by = ?, handled_name = ?, handle_remark = ?
+       WHERE id = ? AND status = 'pending'`,
+      [nowUTC(), req.user.username, getRequestUserName(req.user) || null, remark || null, req.params.id]
+    )
+    if (!result.affectedRows) return res.json({ success: false, message: '申请不存在或已处理' })
+    res.json({ success: true, message: '已拒绝该申请' })
+  } catch (error) {
     res.status(500).json({ success: false, message: error.message })
   }
 })
@@ -1747,6 +2035,7 @@ app.post('/api/analysis/export', async (req, res) => {
     const now = new Date()
     const dateStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
     const safeName = String(drug.name || '趋势分析').replace(/[\\/:*?"<>|]/g, '_').trim() || '趋势分析'
+    const canAnalyze = isDataManagerRole(req.user.role)
 
     // 已分析过的品种+日期覆盖范围，直接下载服务器保存的 Excel，不再调用 AI 分析
     if (plan.cachedRecord) {
@@ -1758,6 +2047,15 @@ app.post('/api/analysis/export', async (req, res) => {
       } catch (e) {
         console.warn('读取趋势分析缓存文件失败，将重新生成:', e.message)
       }
+    }
+
+    // 普通用户不能发起 AI 分析，只能下载已分析文件或提交申请
+    if (!canAnalyze) {
+      return res.status(403).json({
+        success: false,
+        code: 'TREND_ANALYSIS_FORBIDDEN',
+        message: '普通用户不能使用 AI 分析，请从已分析文件中选择下载，或向管理员/数据管理员提交分析申请'
+      })
     }
 
     const imageMap = (chartImages && typeof chartImages === 'object' && !Array.isArray(chartImages)) ? { ...chartImages } : {}
@@ -1800,6 +2098,13 @@ app.post('/api/analysis/export', async (req, res) => {
       dateTo: coverage.dateTo,
       filePath: savedPath,
       fileName
+    })
+    await completeMatchingTrendRequests({
+      drugId: drug.id,
+      dateFrom,
+      dateTo,
+      user: req.user,
+      remark: '已生成趋势分析报告'
     })
 
     sendTrendWorkbook(res, buffer, fileName, dateStr)
@@ -2957,6 +3262,7 @@ app.get('/api/test-data/validate-progress/:id', requireDataManager, (req, res) =
 app.post('/api/data/import', requireDataManager, dataUpload.single('file'), async (req, res) => {
   let importId = null
   try {
+    const uploader = getRequestUserName(req.user) || req.user.username || '未知'
     importId = req.body.importId ? String(req.body.importId).slice(0, 100) : null
     pruneTaskProgress()
     setTaskProgress(importId, { phase: 'processing', percent: 0, processed: 0, total: 0, imported: 0, skipped: 0 })
@@ -3070,7 +3376,7 @@ app.post('/api/data/import', requireDataManager, dataUpload.single('file'), asyn
             }
             await conn.execute(
               'INSERT INTO test_data (drug_id, test_item_id, batch_number, report_number, sampling_date, report_date, packaging_spec, representative_quantity, manufacturer, result, tester, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \'pass\')',
-              [drugId, itemMap[itemNames[j]], batch, reportNo, samplingDate, reportDate, packagingSpec, representativeQuantity, manufacturer, resultStr, 'admin']
+              [drugId, itemMap[itemNames[j]], batch, reportNo, samplingDate, reportDate, packagingSpec, representativeQuantity, manufacturer, resultStr, uploader]
             )
             importCount++
           } catch (rowErr) {

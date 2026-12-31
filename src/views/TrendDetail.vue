@@ -133,6 +133,60 @@
     :batch="batchModal.batch"
   />
 
+  <div class="trend-modal-overlay" v-if="analysisModal.show" @click.self="closeAnalysisModal">
+    <div class="modal trend-export-modal">
+      <div class="modal-header">
+        <h3>
+          <i class="fas" :class="analysisModal.mode === 'records' ? 'fa-file-excel' : 'fa-paper-plane'"></i>
+          {{ analysisModal.mode === 'records' ? '已分析文件下载' : '申请趋势分析' }}
+        </h3>
+        <i class="fas fa-times" @click="closeAnalysisModal"></i>
+      </div>
+      <div class="modal-body">
+        <template v-if="analysisModal.mode === 'records'">
+          <p class="modal-tip">所选日期范围内没有直接匹配的分析结果，以下为该品种已分析过的文件，请选择下载：</p>
+          <div class="record-list">
+            <div v-for="r in analysisModal.records" :key="r.id" class="record-item">
+              <div class="record-main">
+                <div class="record-name"><i class="fas fa-file-excel"></i> {{ r.file_name }}</div>
+                <div class="record-meta">
+                  覆盖日期：{{ r.date_from || '不限' }} ~ {{ r.date_to || '不限' }}
+                  <span v-if="r.created_at"> · 分析时间：{{ formatRecordTime(r.created_at) }}</span>
+                </div>
+              </div>
+              <button class="btn btn-primary" :disabled="analysisModal.downloadingId === r.id" @click="downloadRecord(r)">
+                <i class="fas" :class="analysisModal.downloadingId === r.id ? 'fa-spinner fa-spin' : 'fa-download'"></i>
+                {{ analysisModal.downloadingId === r.id ? '下载中…' : '下载' }}
+              </button>
+            </div>
+          </div>
+        </template>
+        <template v-else>
+          <p class="modal-tip">该品种暂无已分析文件。普通用户不能使用 AI 分析，可向管理员或数据管理员提交分析申请。</p>
+          <div class="request-info">
+            <div><span>品种：</span><strong>{{ currentDrug.name || route.query.drug || '-' }}</strong></div>
+            <div><span>申请日期范围：</span><strong>{{ requestRangeText }}</strong></div>
+          </div>
+          <div v-if="analysisModal.pendingRequest" class="request-pending">
+            <i class="fas fa-clock"></i>
+            已提交申请，等待管理员或数据管理员处理<span v-if="analysisModal.pendingRequest.created_at">（提交时间：{{ formatRecordTime(analysisModal.pendingRequest.created_at) }}）</span>
+          </div>
+          <div v-else class="form-group request-remark">
+            <label>申请说明（选填）</label>
+            <textarea v-model="analysisModal.remark" rows="3" maxlength="500" placeholder="可填写需要分析的原因或补充说明"></textarea>
+          </div>
+        </template>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" @click="closeAnalysisModal">关闭</button>
+        <button v-if="analysisModal.mode === 'request' && !analysisModal.pendingRequest" class="btn btn-primary" :disabled="analysisModal.submitting" @click="submitAnalysisRequest">
+          <i class="fas" :class="analysisModal.submitting ? 'fa-spinner fa-spin' : 'fa-paper-plane'"></i>
+          {{ analysisModal.submitting ? '提交中…' : '提交申请' }}
+        </button>
+      </div>
+    </div>
+  </div>
+
   <LoadingOverlay
     :show="overlayVisible"
     :title="overlayTitle"
@@ -149,8 +203,10 @@ import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
 import BatchDataModal from '../components/BatchDataModal.vue'
 import LoadingOverlay from '../components/LoadingOverlay.vue'
-import { fetchAnalysis, authFetch, exportTrendReport, checkTrendExportCache } from '../utils/api.js'
+import { fetchAnalysis, authFetch, exportTrendReport, checkTrendExportCache, downloadTrendExportRecord, createTrendAnalysisRequest } from '../utils/api.js'
 import { buildTrendChartImage } from '../utils/trendChart.js'
+import { canManage } from '../role.js'
+import { formatUTCDateTime } from '../utils/useTimezone.js'
 
 const router = useRouter()
 const route = useRoute()
@@ -168,6 +224,29 @@ const dateFrom = ref('')
 const dateTo = ref('')
 const batchModal = ref({ show: false, batch: '' })
 const exporting = ref(false)
+const userCanManage = computed(() => {
+  try {
+    const user = JSON.parse(localStorage.getItem('current_user') || '{}')
+    return canManage(user?.role)
+  } catch { return false }
+})
+const analysisModal = ref({
+  show: false,
+  mode: 'request',
+  records: [],
+  pendingRequest: null,
+  remark: '',
+  submitting: false,
+  downloadingId: null
+})
+const requestRangeText = computed(() => {
+  const from = dateFrom.value || ''
+  const to = dateTo.value || ''
+  if (from && to) return `${from} 至 ${to}`
+  if (from) return `${from} 起`
+  if (to) return `截至 ${to}`
+  return '全部日期'
+})
 
 // 全屏加载遮罩：用计数支持嵌套加载，避免多个请求之间闪烁
 const overlayVisible = ref(true)
@@ -340,18 +419,15 @@ onMounted(async () => {
   await withPageLoading(async () => {
     const drugId = route.query.drugId
     const drugName = route.query.drug
-    const projectName = route.query.project
-    if ((drugId || drugName) && projectName) {
+    let projectName = route.query.project
+    const queryFrom = route.query.dateFrom ? String(route.query.dateFrom) : ''
+    const queryTo = route.query.dateTo ? String(route.query.dateTo) : ''
+    if (queryFrom || queryTo) {
+      dateFrom.value = queryFrom
+      dateTo.value = queryTo
+    }
+    if (drugId || drugName) {
       setLoadingProgress(12)
-      activeTab.value = projectName
-      defaultDateRange()
-      await loadAnalysis({ drugId, drugName }, projectName, dateFrom.value, dateTo.value)
-      if (historyData.value.length < 6) {
-        dateFrom.value = ''
-        dateTo.value = ''
-        await loadAnalysis({ drugId, drugName }, projectName)
-      }
-      setLoadingProgress(92)
       try {
         const url = drugId ? `/api/test-items?drugId=${drugId}` : `/api/test-items?drugName=${encodeURIComponent(drugName)}`
         const itemsRes = await authFetch(url)
@@ -359,6 +435,18 @@ onMounted(async () => {
           projectTabs.value = [...new Set(itemsRes.data.map(i => i.name))]
         }
       } catch {}
+      if (!projectName) projectName = projectTabs.value[0] || ''
+      if (projectName) {
+        activeTab.value = projectName
+        if (!queryFrom && !queryTo) defaultDateRange()
+        await loadAnalysis({ drugId, drugName }, projectName, dateFrom.value || undefined, dateTo.value || undefined)
+        if (!queryFrom && !queryTo && historyData.value.length < 6) {
+          dateFrom.value = ''
+          dateTo.value = ''
+          await loadAnalysis({ drugId, drugName }, projectName)
+        }
+        setLoadingProgress(92)
+      }
     }
   })
 })
@@ -436,10 +524,62 @@ async function mapWithLimit(items, limit, worker) {
   return results
 }
 
+function formatRecordTime(value) {
+  if (!value) return '-'
+  return formatUTCDateTime(value)
+}
+
+function closeAnalysisModal() {
+  if (analysisModal.value.submitting || analysisModal.value.downloadingId) return
+  analysisModal.value.show = false
+}
+
+async function downloadRecord(record) {
+  if (!record || analysisModal.value.downloadingId) return
+  analysisModal.value.downloadingId = record.id
+  try {
+    const { blob, fileName } = await downloadTrendExportRecord(record.id)
+    triggerDownload(blob, fileName || record.file_name)
+    analysisModal.value.show = false
+  } catch (e) {
+    alert('下载失败：' + (e && e.message ? e.message : '未知错误'))
+  } finally {
+    analysisModal.value.downloadingId = null
+  }
+}
+
+async function submitAnalysisRequest() {
+  if (analysisModal.value.submitting) return
+  analysisModal.value.submitting = true
+  try {
+    const res = await createTrendAnalysisRequest({
+      drugId: route.query.drugId,
+      drugName: route.query.drug,
+      dateFrom: dateFrom.value || undefined,
+      dateTo: dateTo.value || undefined,
+      remark: analysisModal.value.remark || undefined
+    })
+    if (!res || !res.success) {
+      alert((res && res.message) || '提交申请失败')
+      return
+    }
+    analysisModal.value.pendingRequest = res.data?.already
+      ? (analysisModal.value.pendingRequest || { created_at: null })
+      : { id: res.data?.id, created_at: new Date().toISOString() }
+    analysisModal.value.remark = ''
+    alert(res.message || '分析申请已提交')
+  } catch (e) {
+    alert('提交申请失败：' + (e && e.message ? e.message : '未知错误'))
+  } finally {
+    analysisModal.value.submitting = false
+  }
+}
+
 async function exportReport() {
   if (exporting.value) return
   exporting.value = true
   try {
+    let pendingModal = null
     await withPageLoading(async () => {
       const drugId = route.query.drugId
       const drugName = route.query.drug
@@ -450,44 +590,75 @@ async function exportReport() {
         dateTo: dateTo.value || undefined
       }
 
-      // 已有该品种+覆盖日期的分析 Excel 时，直接下载缓存文件，跳过图表生成和 AI 分析
-      let cacheHit = false
+      let cacheInfo = null
       try {
         const check = await checkTrendExportCache(exportParams)
-        cacheHit = !!(check && check.success && check.data && check.data.hit)
+        if (check && check.success && check.data) cacheInfo = check.data
       } catch (e) {
-        console.warn('检查趋势分析缓存失败，将重新生成:', e)
+        console.warn('检查趋势分析缓存失败:', e)
       }
 
-      const chartImages = {}
-      if (!cacheHit) {
-        const projectNames = [...projectTabs.value]
-        if (!projectNames.length) throw new Error('未找到该品种的检验项目')
-        await mapWithLimit(projectNames, 4, async (name) => {
-          try {
-            const res = await fetchAnalysis(
-              { drugId, drugName },
-              name,
-              dateFrom.value || undefined,
-              dateTo.value || undefined
-            )
-            if (res.success && res.data) {
-              const image = await buildTrendChartImage(res.data)
-              if (image) chartImages[name] = image
-            }
-          } catch (e) {
-            console.warn(`生成项目「${name}」趋势图失败:`, e)
-          }
-        })
+      // 已有该品种+覆盖日期的分析 Excel 时，直接下载缓存文件，跳过图表生成和 AI 分析
+      if (cacheInfo && cacheInfo.hit) {
+        const { blob, fileName } = await exportTrendReport(exportParams)
+        triggerDownload(blob, fileName)
+        return
       }
+
+      const canAnalyze = cacheInfo ? !!cacheInfo.can_analyze : userCanManage.value
+
+      // 普通用户不能使用 AI 分析：列出该品种已分析文件供选择下载，或提交分析申请
+      if (!canAnalyze) {
+        const records = Array.isArray(cacheInfo?.records) ? cacheInfo.records : []
+        pendingModal = {
+          mode: records.length ? 'records' : 'request',
+          records,
+          pendingRequest: cacheInfo?.pending_request || null
+        }
+        return
+      }
+
+      overlayTitle.value = '正在生成趋势分析报告'
+      overlaySubtitle.value = '正在生成各数值项目趋势图并调用 AI 进行分析（性状、鉴别等定性项目不参与），项目较多时可能需要数分钟，请稍候…'
+
+      const projectNames = [...projectTabs.value]
+      if (!projectNames.length) throw new Error('未找到该品种的检验项目')
+      const chartImages = {}
+      await mapWithLimit(projectNames, 4, async (name) => {
+        try {
+          const res = await fetchAnalysis(
+            { drugId, drugName },
+            name,
+            dateFrom.value || undefined,
+            dateTo.value || undefined
+          )
+          if (res.success && res.data) {
+            const image = await buildTrendChartImage(res.data)
+            if (image) chartImages[name] = image
+          }
+        } catch (e) {
+          console.warn(`生成项目「${name}」趋势图失败:`, e)
+        }
+      })
 
       const { blob, fileName } = await exportTrendReport({ ...exportParams, chartImages })
       triggerDownload(blob, fileName)
     }, {
-      title: '正在生成趋势分析报告',
-      subtitle: '正在生成各数值项目趋势图并调用 AI 进行分析（性状、鉴别等定性项目不参与），项目较多时可能需要数分钟，请稍候…',
+      title: '正在检查分析记录',
+      subtitle: '正在查找该品种已分析的趋势报告，请稍候…',
       indeterminate: true
     })
+    if (pendingModal) {
+      analysisModal.value = {
+        show: true,
+        mode: pendingModal.mode,
+        records: pendingModal.records || [],
+        pendingRequest: pendingModal.pendingRequest || null,
+        remark: '',
+        submitting: false,
+        downloadingId: null
+      }
+    }
   } catch (e) {
     alert('导出失败：' + (e && e.message ? e.message : '未知错误'))
   } finally {
@@ -551,4 +722,33 @@ tr:hover { background: #fafafa; }
 .chart-tooltip { position: absolute; background: #1a237e; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 13px; line-height: 1.8; white-space: nowrap; pointer-events: none; z-index: 100; box-shadow: 0 6px 25px rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.15); transform: translateY(-100%); }
 .chart-tooltip .tooltip-row { padding: 1px 0; }
 .chart-tooltip .tooltip-label { color: #90caf9; }
+
+.btn-primary { background: linear-gradient(135deg, #1a237e, #3949ab); color: white; }
+.trend-modal-overlay { position: fixed; inset: 0; background: rgba(15, 28, 51, 0.45); display: flex; align-items: center; justify-content: center; z-index: 1200; padding: 20px; box-sizing: border-box; }
+.trend-export-modal { background: white; border-radius: 16px; width: 560px; max-width: calc(100vw - 24px); max-height: 88vh; display: flex; flex-direction: column; box-shadow: 0 20px 60px rgba(0,0,0,0.25); overflow: hidden; }
+.trend-export-modal .modal-header { padding: 18px 22px; border-bottom: 1px solid #f0f0f0; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.trend-export-modal .modal-header h3 { font-size: 16px; color: #1a237e; display: flex; align-items: center; gap: 8px; }
+.trend-export-modal .modal-header > i { cursor: pointer; color: #90a4ae; font-size: 18px; }
+.trend-export-modal .modal-body { padding: 18px 22px; overflow-y: auto; }
+.trend-export-modal .modal-footer { padding: 14px 22px; border-top: 1px solid #f0f0f0; display: flex; justify-content: flex-end; gap: 10px; }
+.modal-tip { font-size: 13px; color: #546e7a; line-height: 1.7; margin-bottom: 14px; }
+.record-list { display: flex; flex-direction: column; gap: 10px; }
+.record-item { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 14px; border: 1px solid #e8edf5; border-radius: 12px; background: #f8faff; }
+.record-main { min-width: 0; flex: 1; }
+.record-name { font-size: 13px; font-weight: 700; color: #1a237e; word-break: break-all; }
+.record-name i { color: #2e7d32; margin-right: 6px; }
+.record-meta { margin-top: 5px; font-size: 12px; color: #78909c; line-height: 1.5; }
+.request-info { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border-radius: 10px; background: #f5f7fa; font-size: 13px; color: #546e7a; }
+.request-info strong { color: #263238; }
+.request-pending { margin-top: 14px; padding: 12px 14px; border-radius: 10px; background: #fff8e1; color: #ef6c00; font-size: 13px; line-height: 1.6; }
+.request-pending i { margin-right: 6px; }
+.request-remark { margin-top: 14px; }
+.request-remark label { display: block; font-size: 12px; color: #78909c; font-weight: 600; margin-bottom: 6px; }
+.request-remark textarea { width: 100%; padding: 9px 12px; border: 1px solid #e0e0e0; border-radius: 8px; font-size: 13px; font-family: inherit; resize: vertical; outline: none; box-sizing: border-box; }
+.request-remark textarea:focus { border-color: #3949ab; }
+@media (max-width: 900px) {
+  .trend-modal-overlay { padding: 10px; }
+  .record-item { flex-direction: column; align-items: stretch; }
+  .record-item .btn { justify-content: center; }
+}
 </style>

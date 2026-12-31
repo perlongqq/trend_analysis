@@ -242,6 +242,37 @@
 
         <div v-if="canManageData" class="table-card" style="margin-top:20px">
           <div class="table-header">
+            <h3><i class="fas fa-chart-line"></i> 趋势分析申请 <span style="font-size:13px;color:#90a4ae;font-weight:400">（待处理 {{ trendRequests.length }} 条）</span></h3>
+            <button class="action-link" @click="loadTrendRequests" title="刷新申请列表" style="color:#1a237e"><i class="fas fa-sync-alt"></i></button>
+          </div>
+          <div class="table-responsive">
+            <table>
+              <thead>
+                <tr><th>品种</th><th>申请日期范围</th><th>申请人</th><th>申请说明</th><th>申请时间</th><th>操作</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="r in trendRequests" :key="r.id">
+                  <td><strong>{{ r.drug_name || '-' }}</strong></td>
+                  <td>{{ formatRequestRange(r) }}</td>
+                  <td>{{ r.requester_name || r.requester || '-' }}</td>
+                  <td>{{ r.remark || '-' }}</td>
+                  <td>{{ formatUTCDateTime(r.created_at) }}</td>
+                  <td style="white-space:nowrap">
+                    <button class="action-link" style="color:#1565c0" @click="goAnalyzeRequest(r)" title="前往趋势分析页面生成报告"><i class="fas fa-chart-line"></i> 去分析</button>
+                    <button class="action-link" style="color:#2e7d32" @click="completeTrendRequest(r)" title="标记已处理"><i class="fas fa-check"></i></button>
+                    <button class="action-link danger" @click="rejectTrendRequest(r)" title="拒绝"><i class="fas fa-times"></i></button>
+                  </td>
+                </tr>
+                <tr v-if="trendRequests.length === 0">
+                  <td colspan="6" style="text-align:center;padding:28px;color:#90a4ae">暂无待处理的趋势分析申请</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div v-if="canManageData" class="table-card" style="margin-top:20px">
+          <div class="table-header">
             <h3><i class="fas fa-history"></i> 导入历史</h3>
             <button v-if="canManageData && imports.length" class="clear-btn" @click="clearImports"><i class="fas fa-trash-alt"></i> 清除记录</button>
           </div>
@@ -326,15 +357,18 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
 import BatchLedgerModal from '../components/BatchLedgerModal.vue'
 import LoadingOverlay from '../components/LoadingOverlay.vue'
 import { canManage } from '../role.js'
-import { authFetch, authDownload, authUpload } from '../utils/api.js'
+import { authFetch, authDownload, authUpload, fetchTrendAnalysisRequests, approveTrendAnalysisRequest, rejectTrendAnalysisRequest } from '../utils/api.js'
 import { formatUTCDateTime } from '../utils/useTimezone.js'
 
+const router = useRouter()
 const imports = ref([])
+const trendRequests = ref([])
 const drugs = ref([])
 const dataList = ref([])
 const selectedFiles = ref([])
@@ -567,8 +601,7 @@ async function saveManual() {
           packaging_spec: manual.value.packagingSpec.trim() || null,
           representative_quantity: manual.value.repQuantity.trim() || null,
           manufacturer: manual.value.manufacturer.trim() || null,
-          result: result,
-          tester: (JSON.parse(localStorage.getItem('current_user') || '{}').username) || 'admin'
+          result: result
         })
       })
     }
@@ -588,6 +621,7 @@ onMounted(async () => {
   await withPageLoading(async () => {
     setLoadingProgress(12)
     await loadImports()
+    if (canManageData.value) await loadTrendRequests()
     setLoadingProgress(30)
     const [drugRes, catRes] = await Promise.all([
       authFetch('/api/drugs'),
@@ -604,6 +638,47 @@ onMounted(async () => {
 async function loadImports() {
   const data = await authFetch('/api/data/imports')
   if (data.success) imports.value = data.data
+}
+
+async function loadTrendRequests() {
+  if (!canManageData.value) return
+  try {
+    const res = await fetchTrendAnalysisRequests('pending')
+    if (res.success) trendRequests.value = res.data || []
+  } catch {}
+}
+
+function formatRequestRange(r) {
+  if (r.date_from && r.date_to) return `${r.date_from} ~ ${r.date_to}`
+  if (r.date_from) return `${r.date_from} 起`
+  if (r.date_to) return `截至 ${r.date_to}`
+  return '全部日期'
+}
+
+function goAnalyzeRequest(r) {
+  const query = { drugId: String(r.drug_id), drug: r.drug_name || '' }
+  if (r.date_from) query.dateFrom = r.date_from
+  if (r.date_to) query.dateTo = r.date_to
+  router.push({ path: '/trend-detail', query })
+}
+
+async function completeTrendRequest(r) {
+  if (!confirm(`确定将「${r.drug_name || ''}」的趋势分析申请标记为已处理吗？`)) return
+  try {
+    const res = await approveTrendAnalysisRequest(r.id)
+    if (res.success) await loadTrendRequests()
+    else alert(res.message || '操作失败')
+  } catch { alert('操作失败') }
+}
+
+async function rejectTrendRequest(r) {
+  const remark = prompt(`确定拒绝「${r.drug_name || ''}」的趋势分析申请吗？可填写原因：`, '')
+  if (remark === null) return
+  try {
+    const res = await rejectTrendAnalysisRequest(r.id, remark)
+    if (res.success) await loadTrendRequests()
+    else alert(res.message || '操作失败')
+  } catch { alert('操作失败') }
 }
 
 async function clearImports() {
