@@ -361,3 +361,31 @@ export function runAiValidation() {
 export function testAiConnection(data) {
   return request('/ai/test', { method: 'POST', body: JSON.stringify(data) })
 }
+
+// 导出趋势分析 Excel 报告（含趋势图与 AI 分析）
+export async function exportTrendReport(payload) {
+  const res = await fetch(BASE + '/analysis/export', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders()
+    },
+    body: JSON.stringify(payload || {})
+  })
+  if (res.status === 401) {
+    localStorage.removeItem('auth_token')
+    localStorage.removeItem('current_user')
+    window.location.href = '/login'
+    throw new Error('登录已过期')
+  }
+  if (!res.ok) {
+    let detail = {}
+    try { detail = await res.json() } catch {}
+    throw new Error(detail.message || `导出失败（HTTP ${res.status}）`)
+  }
+  const blob = await res.blob()
+  const disposition = res.headers.get('Content-Disposition') || ''
+  const match = disposition.match(/filename\*?=(?:UTF-8'')?([^;\s]+)/i)
+  const fileName = match ? decodeURIComponent(match[1].replace(/^"|"$/g, '')) : '趋势分析报告.xlsx'
+  return { blob, fileName }
+}

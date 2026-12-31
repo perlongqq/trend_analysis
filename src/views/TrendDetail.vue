@@ -20,7 +20,7 @@
           </div>
           <div class="drug-actions">
             <button class="btn btn-outline" @click="goBack"><i class="fas fa-arrow-left"></i> 返回</button>
-            <button class="btn btn-outline" @click="exportReport"><i class="fas fa-file-export"></i> 导出</button>
+            <button class="btn btn-outline" @click="exportReport" :disabled="exporting"><i class="fas fa-file-export"></i> {{ exporting ? '生成中…' : '导出' }}</button>
           </div>
         </div>
 
@@ -101,7 +101,7 @@
         <div class="data-table-card">
           <div class="data-table-header">
             <h3><i class="fas fa-table"></i> {{ activeTab }}历史数据明细</h3>
-            <button class="btn btn-outline" style="padding:7px 14px;font-size:12px" @click="exportData"><i class="fas fa-download"></i> 导出</button>
+            <button class="btn btn-outline" style="padding:7px 14px;font-size:12px" @click="exportData" :disabled="exporting"><i class="fas fa-download"></i> {{ exporting ? '生成中…' : '导出' }}</button>
           </div>
           <div class="table-responsive">
           <table>
@@ -135,8 +135,8 @@
 
   <LoadingOverlay
     :show="overlayVisible"
-    title="正在加载趋势数据"
-    subtitle="正在读取检验数据并生成趋势图，请稍候…"
+    :title="overlayTitle"
+    :subtitle="overlaySubtitle"
     :progress="loadingProgress"
     :offset-left="240"
   />
@@ -149,7 +149,7 @@ import Sidebar from '../components/Sidebar.vue'
 import TopBar from '../components/TopBar.vue'
 import BatchDataModal from '../components/BatchDataModal.vue'
 import LoadingOverlay from '../components/LoadingOverlay.vue'
-import { fetchAnalysis, authFetch } from '../utils/api.js'
+import { fetchAnalysis, authFetch, exportTrendReport } from '../utils/api.js'
 
 const router = useRouter()
 const route = useRoute()
@@ -166,9 +166,12 @@ const controlLimits = ref(null)
 const dateFrom = ref('')
 const dateTo = ref('')
 const batchModal = ref({ show: false, batch: '' })
+const exporting = ref(false)
 
 // 全屏加载遮罩：用计数支持嵌套加载，避免多个请求之间闪烁
 const overlayVisible = ref(true)
+const overlayTitle = ref('正在加载趋势数据')
+const overlaySubtitle = ref('正在读取检验数据并生成趋势图，请稍候…')
 const loadingCount = ref(0)
 const loadingProgress = ref(0)
 let overlayHideTimer = null
@@ -178,11 +181,14 @@ function setLoadingProgress(value) {
   if (next > loadingProgress.value) loadingProgress.value = next
 }
 
-async function withPageLoading(task) {
+async function withPageLoading(task, options = {}) {
+  const indeterminate = !!options.indeterminate
   loadingCount.value++
   if (loadingCount.value === 1) {
     clearTimeout(overlayHideTimer)
-    loadingProgress.value = 8
+    overlayTitle.value = options.title || '正在加载趋势数据'
+    overlaySubtitle.value = options.subtitle || '正在读取检验数据并生成趋势图，请稍候…'
+    loadingProgress.value = indeterminate ? null : 8
     overlayVisible.value = true
   }
   try {
@@ -190,7 +196,7 @@ async function withPageLoading(task) {
   } finally {
     loadingCount.value--
     if (loadingCount.value === 0) {
-      loadingProgress.value = 100
+      if (!indeterminate) loadingProgress.value = 100
       clearTimeout(overlayHideTimer)
       overlayHideTimer = setTimeout(() => {
         if (loadingCount.value === 0) overlayVisible.value = false
@@ -402,8 +408,91 @@ function openBatch(batch) {
 function closeBatchModal() { batchModal.value.show = false }
 
 function goBack() { router.push('/dashboard') }
-function exportReport() { alert('导出分析报告...') }
-function exportData() { alert('导出数据...') }
+
+function triggerDownload(blob, fileName) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = fileName || '趋势分析报告.xlsx'
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+// 将页面上的趋势图 SVG 渲染为 PNG（白底、1200×400）
+function captureChartImage() {
+  return new Promise((resolve) => {
+    try {
+      const svgEl = document.querySelector('.chart-section svg')
+      if (!svgEl) return resolve(null)
+      const clone = svgEl.cloneNode(true)
+      clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
+      clone.setAttribute('width', '1200')
+      clone.setAttribute('height', '400')
+      clone.removeAttribute('style')
+      const xml = new XMLSerializer().serializeToString(clone)
+      const svgUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml)
+      const img = new Image()
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas')
+          canvas.width = 1200
+          canvas.height = 400
+          const ctx = canvas.getContext('2d')
+          ctx.fillStyle = '#ffffff'
+          ctx.fillRect(0, 0, canvas.width, canvas.height)
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+          resolve(canvas.toDataURL('image/png'))
+        } catch (e) {
+          console.warn('趋势图渲染失败:', e)
+          resolve(null)
+        }
+      }
+      img.onerror = () => resolve(null)
+      img.src = svgUrl
+    } catch (e) {
+      console.warn('趋势图截图失败:', e)
+      resolve(null)
+    }
+  })
+}
+
+async function exportReport() {
+  if (exporting.value) return
+  const projectName = activeTab.value
+  if (!projectName) {
+    alert('请先选择检验项目')
+    return
+  }
+  exporting.value = true
+  try {
+    await withPageLoading(async () => {
+      const chartImage = await captureChartImage()
+      const drugId = route.query.drugId
+      const drugName = route.query.drug
+      const { blob, fileName } = await exportTrendReport({
+        drugId,
+        drugName,
+        projectName,
+        dateFrom: dateFrom.value || undefined,
+        dateTo: dateTo.value || undefined,
+        chartImage
+      })
+      triggerDownload(blob, fileName)
+    }, {
+      title: '正在生成趋势分析报告',
+      subtitle: '正在绘制趋势图并调用 AI 进行数据分析，请稍候…',
+      indeterminate: true
+    })
+  } catch (e) {
+    alert('导出失败：' + (e && e.message ? e.message : '未知错误'))
+  } finally {
+    exporting.value = false
+  }
+}
+
+function exportData() { exportReport() }
 </script>
 
 <style scoped>
@@ -423,6 +512,7 @@ function exportData() { alert('导出数据...') }
 .drug-actions { display: flex; gap: 10px; }
 .btn { padding: 10px 20px; border-radius: 10px; font-size: 13px; font-weight: 600; cursor: pointer; border: none; display: flex; align-items: center; gap: 8px; }
 .btn-outline { background: white; border: 1px solid #e0e0e0; color: #546e7a; }
+.btn:disabled { opacity: .6; cursor: not-allowed; }
 .project-tabs { display: flex; gap: 8px; margin-bottom: 16px; background: white; padding: 8px; border-radius: 14px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); width: fit-content; flex-wrap: wrap; }
 .project-tab { padding: 10px 20px; border-radius: 10px; font-size: 13px; font-weight: 600; cursor: pointer; color: #78909c; border: none; background: transparent; }
 .project-tab.active { background: linear-gradient(135deg, #1a237e, #3949ab); color: white; }

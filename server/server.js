@@ -5,6 +5,7 @@ import bcrypt from 'bcrypt'
 import crypto from 'node:crypto'
 import mammoth from 'mammoth'
 import jwt from 'jsonwebtoken'
+import ExcelJS from 'exceljs'
 
 const SALT_ROUNDS = 10
 const JWT_SECRET = process.env.JWT_SECRET || 'trend-analysis-jwt-secret-' + Date.now()
@@ -15,7 +16,7 @@ const app = express()
 const PORT = 3001
 
 app.use(cors())
-app.use(express.json())
+app.use(express.json({ limit: '10mb' }))
 
 const PUBLIC_ROUTES = ['/api/login', '/api/captcha', '/api/auth/check', '/api/init-database', '/api/db-config', '/api/db-test-connection', '/api/db-init-status', '/api/account-requests/register', '/api/account-requests/reset-password']
 
@@ -955,180 +956,587 @@ app.delete('/api/test-data/:id', requireDataManager, async (req, res) => {
 })
 
 // 趋势分析详情
-app.get('/api/analysis', async (req, res) => {
-  try {
-    const { drugId, drugName, projectName, dateFrom, dateTo } = req.query
+// 计算趋势分析数据（/api/analysis 与导出报告共用）
+async function computeAnalysisData({ drugId, drugName, projectName, dateFrom, dateTo } = {}) {
+  let drug = null, item = null
 
-    let drug = null, item = null
+  if (drugId) {
+    const [drugRows] = await pool.execute('SELECT * FROM drugs WHERE id = ?', [drugId])
+    if (!drugRows.length) return { success: false, message: '品种不存在' }
+    drug = drugRows[0]
+    const [items] = await pool.execute(
+      'SELECT * FROM test_items WHERE id IN (SELECT DISTINCT test_item_id FROM test_data WHERE drug_id = ?) AND name = ?',
+      [drug.id, projectName]
+    )
+    if (items.length) item = items[0]
+  } else if (drugName) {
+    const [drugs] = await pool.execute('SELECT * FROM drugs WHERE name = ? ORDER BY id DESC', [drugName])
+    if (!drugs.length) return { success: false, message: '品种不存在' }
 
-    if (drugId) {
-      const [drugRows] = await pool.execute('SELECT * FROM drugs WHERE id = ?', [drugId])
-      if (!drugRows.length) return res.json({ success: false, message: '品种不存在' })
-      drug = drugRows[0]
+    for (const d of drugs) {
       const [items] = await pool.execute(
         'SELECT * FROM test_items WHERE id IN (SELECT DISTINCT test_item_id FROM test_data WHERE drug_id = ?) AND name = ?',
-        [drug.id, projectName]
+        [d.id, projectName]
       )
-      if (items.length) item = items[0]
-    } else if (drugName) {
-      const [drugs] = await pool.execute('SELECT * FROM drugs WHERE name = ? ORDER BY id DESC', [drugName])
-      if (!drugs.length) return res.json({ success: false, message: '品种不存在' })
-
-      for (const d of drugs) {
-        const [items] = await pool.execute(
-          'SELECT * FROM test_items WHERE id IN (SELECT DISTINCT test_item_id FROM test_data WHERE drug_id = ?) AND name = ?',
-          [d.id, projectName]
-        )
-        if (items.length) {
-          drug = d; item = items[0]; break
-        }
-      }
-    } else {
-      return res.json({ success: false, message: '请提供品种ID或名称' })
-    }
-
-    if (!drug || !item) return res.json({ success: false, message: '品种或检验项目不存在' })
-
-    // 查询检验数据
-    let sql = `
-      SELECT td.*, ti.name as test_item, ti.unit, ti.lower_limit, ti.upper_limit
-      FROM test_data td
-      JOIN test_items ti ON td.test_item_id = ti.id
-      WHERE td.drug_id = ? AND td.test_item_id = ?
-    `
-    const params = [drug.id, item.id]
-    if (dateFrom) { sql += ' AND td.report_date >= ?'; params.push(dateFrom) }
-    if (dateTo) { sql += ' AND td.report_date <= ?'; params.push(dateTo) }
-    sql += ' ORDER BY td.report_date ASC'
-    const [rows] = await pool.execute(sql, params)
-
-    if (!rows.length) {
-      return res.json({
-        success: true,
-        data: {
-          drug: { name: drug.name, category: drug.category, type: drug.type, approval_number: drug.approval_number, spec: drug.spec, manufacturer: drug.manufacturer },
-          stats: { mean: '-', sd: '-', cv: '-', min: '-', max: '-', count: 0 },
-          history: [],
-          lowerLimit: item.lower_limit,
-          upperLimit: item.upper_limit,
-          unit: item.unit || ''
-        }
-      })
-    }
-
-    const isPct = item.unit === '%'
-    const vals = rows.map(h => h.result === '未检出' ? 0 : parseFloat(h.result)).filter(n => !isNaN(n))
-    const sum = vals.reduce((a, b) => a + b, 0)
-    const count = vals.length
-    const mean = count ? sum / count : 0
-    const sd = count > 1 ? Math.sqrt(vals.reduce((s, v) => s + (v - mean) ** 2, 0) / (count - 1)) : 0
-    const min = count ? Math.min(...vals) : 0
-    const max = count ? Math.max(...vals) : 0
-    const cv = mean !== 0 ? (sd / mean) * 100 : 0
-
-    const fmtLim = (v) => isPct ? String(v).replace(/%/g, '') : String(v)
-    const fmtLimDisplay = (v) => isPct ? v + '%' : v
-
-    const history = rows.map(h => {
-      const val = h.result === '未检出' ? 0 : parseFloat(h.result)
-      const rawRaw = isNaN(val) ? null : val
-      const scaledRaw = isPct && rawRaw !== null ? parseFloat((rawRaw * 100).toFixed(10)) : rawRaw
-      const lo = h.lower_limit, hi = h.upper_limit
-
-      let range = ''
-      if (lo && hi) range = `${fmtLim(lo)} ~ ${fmtLim(hi)}` + (isPct ? '%' : '')
-      else if (lo) range = `≥ ${fmtLim(lo)}` + (isPct ? '%' : '')
-      else if (hi) range = `≤ ${fmtLim(hi)}` + (isPct ? '%' : '')
-      else range = '应符合规定'
-
-      let statusClass = 'green', statusText = '合格'
-      if (scaledRaw !== null) {
-        if (hi !== null && scaledRaw > parseFloat(hi)) { statusClass = 'red'; statusText = '不合格' }
-        else if (lo !== null && scaledRaw < parseFloat(lo)) { statusClass = 'red'; statusText = '不合格' }
-      } else if (h.status === 'fail') { statusClass = 'red'; statusText = '不合格' }
-      else if (h.status === 'warn') { statusClass = 'orange'; statusText = '预警' }
-
-      return {
-        id: h.id,
-        batch: h.batch_number,
-        testDate: h.report_date ? (() => { const d = new Date(h.report_date); return isNaN(d.getTime()) ? String(h.report_date) : `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}` })() : '',
-        result: isPct && scaledRaw !== null ? String(parseFloat((scaledRaw).toFixed(4))) : h.result,
-        range,
-        unit: item.unit || '',
-        rawValue: scaledRaw,
-        deviation: h.deviation || '-',
-        tester: h.tester || '',
-        statusClass,
-        statusText
-      }
-    })
-
-    // 计算控制限（OOT规则）
-    const cfg = loadConfig()
-    const ootRule = cfg.ootRule || '3sd'
-    const pctScale = isPct ? 100 : 1
-    const controlMean = mean * pctScale
-    const controlSd = sd * pctScale
-    let controlLimits = null
-    if (count > 1) {
-      if (ootRule === '3sd') {
-        controlLimits = { rule: '3sd', mean: parseFloat(controlMean.toFixed(4)), ucl3: parseFloat((controlMean + 3 * controlSd).toFixed(4)), lcl3: parseFloat((controlMean - 3 * controlSd).toFixed(4)), ucl2: null, lcl2: null }
-      } else if (ootRule === '2sd') {
-        controlLimits = { rule: '2sd', mean: parseFloat(controlMean.toFixed(4)), ucl2: parseFloat((controlMean + 2 * controlSd).toFixed(4)), lcl2: parseFloat((controlMean - 2 * controlSd).toFixed(4)), ucl3: null, lcl3: null }
-      } else if (ootRule === 'westgard') {
-        controlLimits = { rule: 'westgard', mean: parseFloat(controlMean.toFixed(4)), ucl2: parseFloat((controlMean + 2 * controlSd).toFixed(4)), lcl2: parseFloat((controlMean - 2 * controlSd).toFixed(4)), ucl3: parseFloat((controlMean + 3 * controlSd).toFixed(4)), lcl3: parseFloat((controlMean - 3 * controlSd).toFixed(4)) }
+      if (items.length) {
+        drug = d; item = items[0]; break
       }
     }
+  } else {
+    return { success: false, message: '请提供品种ID或名称' }
+  }
 
-    // OOT标记（考虑规格限方向：只有上限时不考虑LCL，只有下限时不考虑UCL）
-    const hasUpper = item.upper_limit !== '' && item.upper_limit !== null
-    const hasLower = item.lower_limit !== '' && item.lower_limit !== null
-    const onlyUpper = hasUpper && !hasLower
-    const onlyLower = hasLower && !hasUpper
-    history.forEach(h => {
-      if (h.rawValue !== null && controlLimits) {
-        let oot = false
-        if (ootRule === '3sd' && controlLimits.ucl3 !== null) {
-          const chkUcl = !onlyLower && h.rawValue > controlLimits.ucl3
-          const chkLcl = !onlyUpper && h.rawValue < controlLimits.lcl3
-          oot = chkUcl || chkLcl
-        } else if (ootRule === '2sd' && controlLimits.ucl2 !== null) {
-          const chkUcl = !onlyLower && h.rawValue > controlLimits.ucl2
-          const chkLcl = !onlyUpper && h.rawValue < controlLimits.lcl2
-          oot = chkUcl || chkLcl
-        } else if (ootRule === 'westgard' && controlLimits.ucl3 !== null) {
-          const chkUcl = !onlyLower && h.rawValue > controlLimits.ucl3
-          const chkLcl = !onlyUpper && h.rawValue < controlLimits.lcl3
-          oot = chkUcl || chkLcl
-        }
-        h.oot = oot
-      } else {
-        h.oot = false
-      }
-    })
+  if (!drug || !item) return { success: false, message: '品种或检验项目不存在' }
 
-    res.json({
+  // 查询检验数据
+  let sql = `
+    SELECT td.*, ti.name as test_item, ti.unit, ti.lower_limit, ti.upper_limit
+    FROM test_data td
+    JOIN test_items ti ON td.test_item_id = ti.id
+    WHERE td.drug_id = ? AND td.test_item_id = ?
+  `
+  const params = [drug.id, item.id]
+  if (dateFrom) { sql += ' AND td.report_date >= ?'; params.push(dateFrom) }
+  if (dateTo) { sql += ' AND td.report_date <= ?'; params.push(dateTo) }
+  sql += ' ORDER BY td.report_date ASC'
+  const [rows] = await pool.execute(sql, params)
+
+  if (!rows.length) {
+    return {
       success: true,
       data: {
         drug: { name: drug.name, category: drug.category, type: drug.type, approval_number: drug.approval_number, spec: drug.spec, manufacturer: drug.manufacturer },
-        stats: {
-          count,
-          mean: count > 1 ? parseFloat((mean * pctScale).toFixed(10)) : '-',
-          sd: count > 1 ? parseFloat((sd * pctScale).toFixed(10)) : '-',
-          cv: count > 1 ? parseFloat(cv.toFixed(10)) : '-',
-          min: count ? parseFloat((min * pctScale).toFixed(10)) : '-',
-          max: count ? parseFloat((max * pctScale).toFixed(10)) : '-'
-        },
-        history,
-        lowerLimit: item.lower_limit !== '' ? item.lower_limit : null,
-        upperLimit: item.upper_limit !== '' ? item.upper_limit : null,
-        unit: item.unit || '',
-        controlLimits
+        stats: { mean: '-', sd: '-', cv: '-', min: '-', max: '-', count: 0 },
+        history: [],
+        lowerLimit: item.lower_limit,
+        upperLimit: item.upper_limit,
+        unit: item.unit || ''
       }
-    })
+    }
+  }
+
+  const isPct = item.unit === '%'
+  const vals = rows.map(h => h.result === '未检出' ? 0 : parseFloat(h.result)).filter(n => !isNaN(n))
+  const sum = vals.reduce((a, b) => a + b, 0)
+  const count = vals.length
+  const mean = count ? sum / count : 0
+  const sd = count > 1 ? Math.sqrt(vals.reduce((s, v) => s + (v - mean) ** 2, 0) / (count - 1)) : 0
+  const min = count ? Math.min(...vals) : 0
+  const max = count ? Math.max(...vals) : 0
+  const cv = mean !== 0 ? (sd / mean) * 100 : 0
+
+  const fmtLim = (v) => isPct ? String(v).replace(/%/g, '') : String(v)
+
+  const history = rows.map(h => {
+    const val = h.result === '未检出' ? 0 : parseFloat(h.result)
+    const rawRaw = isNaN(val) ? null : val
+    const scaledRaw = isPct && rawRaw !== null ? parseFloat((rawRaw * 100).toFixed(10)) : rawRaw
+    const lo = h.lower_limit, hi = h.upper_limit
+
+    let range = ''
+    if (lo && hi) range = `${fmtLim(lo)} ~ ${fmtLim(hi)}` + (isPct ? '%' : '')
+    else if (lo) range = `≥ ${fmtLim(lo)}` + (isPct ? '%' : '')
+    else if (hi) range = `≤ ${fmtLim(hi)}` + (isPct ? '%' : '')
+    else range = '应符合规定'
+
+    let statusClass = 'green', statusText = '合格'
+    if (scaledRaw !== null) {
+      if (hi !== null && scaledRaw > parseFloat(hi)) { statusClass = 'red'; statusText = '不合格' }
+      else if (lo !== null && scaledRaw < parseFloat(lo)) { statusClass = 'red'; statusText = '不合格' }
+    } else if (h.status === 'fail') { statusClass = 'red'; statusText = '不合格' }
+    else if (h.status === 'warn') { statusClass = 'orange'; statusText = '预警' }
+
+    return {
+      id: h.id,
+      batch: h.batch_number,
+      testDate: h.report_date ? (() => { const d = new Date(h.report_date); return isNaN(d.getTime()) ? String(h.report_date) : `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}` })() : '',
+      result: isPct && scaledRaw !== null ? String(parseFloat((scaledRaw).toFixed(4))) : h.result,
+      range,
+      unit: item.unit || '',
+      rawValue: scaledRaw,
+      deviation: h.deviation || '-',
+      tester: h.tester || '',
+      statusClass,
+      statusText
+    }
+  })
+
+  // 计算控制限（OOT规则）
+  const cfg = loadConfig()
+  const ootRule = cfg.ootRule || '3sd'
+  const pctScale = isPct ? 100 : 1
+  const controlMean = mean * pctScale
+  const controlSd = sd * pctScale
+  let controlLimits = null
+  if (count > 1) {
+    if (ootRule === '3sd') {
+      controlLimits = { rule: '3sd', mean: parseFloat(controlMean.toFixed(4)), ucl3: parseFloat((controlMean + 3 * controlSd).toFixed(4)), lcl3: parseFloat((controlMean - 3 * controlSd).toFixed(4)), ucl2: null, lcl2: null }
+    } else if (ootRule === '2sd') {
+      controlLimits = { rule: '2sd', mean: parseFloat(controlMean.toFixed(4)), ucl2: parseFloat((controlMean + 2 * controlSd).toFixed(4)), lcl2: parseFloat((controlMean - 2 * controlSd).toFixed(4)), ucl3: null, lcl3: null }
+    } else if (ootRule === 'westgard') {
+      controlLimits = { rule: 'westgard', mean: parseFloat(controlMean.toFixed(4)), ucl2: parseFloat((controlMean + 2 * controlSd).toFixed(4)), lcl2: parseFloat((controlMean - 2 * controlSd).toFixed(4)), ucl3: parseFloat((controlMean + 3 * controlSd).toFixed(4)), lcl3: parseFloat((controlMean - 3 * controlSd).toFixed(4)) }
+    }
+  }
+
+  // OOT标记（考虑规格限方向：只有上限时不考虑LCL，只有下限时不考虑UCL）
+  const hasUpper = item.upper_limit !== '' && item.upper_limit !== null
+  const hasLower = item.lower_limit !== '' && item.lower_limit !== null
+  const onlyUpper = hasUpper && !hasLower
+  const onlyLower = hasLower && !hasUpper
+  history.forEach(h => {
+    if (h.rawValue !== null && controlLimits) {
+      let oot = false
+      if (ootRule === '3sd' && controlLimits.ucl3 !== null) {
+        const chkUcl = !onlyLower && h.rawValue > controlLimits.ucl3
+        const chkLcl = !onlyUpper && h.rawValue < controlLimits.lcl3
+        oot = chkUcl || chkLcl
+      } else if (ootRule === '2sd' && controlLimits.ucl2 !== null) {
+        const chkUcl = !onlyLower && h.rawValue > controlLimits.ucl2
+        const chkLcl = !onlyUpper && h.rawValue < controlLimits.lcl2
+        oot = chkUcl || chkLcl
+      } else if (ootRule === 'westgard' && controlLimits.ucl3 !== null) {
+        const chkUcl = !onlyLower && h.rawValue > controlLimits.ucl3
+        const chkLcl = !onlyUpper && h.rawValue < controlLimits.lcl3
+        oot = chkUcl || chkLcl
+      }
+      h.oot = oot
+    } else {
+      h.oot = false
+    }
+  })
+
+  return {
+    success: true,
+    data: {
+      drug: { name: drug.name, category: drug.category, type: drug.type, approval_number: drug.approval_number, spec: drug.spec, manufacturer: drug.manufacturer },
+      stats: {
+        count,
+        mean: count > 1 ? parseFloat((mean * pctScale).toFixed(10)) : '-',
+        sd: count > 1 ? parseFloat((sd * pctScale).toFixed(10)) : '-',
+        cv: count > 1 ? parseFloat(cv.toFixed(10)) : '-',
+        min: count ? parseFloat((min * pctScale).toFixed(10)) : '-',
+        max: count ? parseFloat((max * pctScale).toFixed(10)) : '-'
+      },
+      history,
+      lowerLimit: item.lower_limit !== '' ? item.lower_limit : null,
+      upperLimit: item.upper_limit !== '' ? item.upper_limit : null,
+      unit: item.unit || '',
+      controlLimits,
+      ootRule
+    }
+  }
+}
+
+app.get('/api/analysis', async (req, res) => {
+  try {
+    const result = await computeAnalysisData(req.query || {})
+    res.json(result)
   } catch (error) {
     console.error('/api/analysis error:', error.message)
     res.status(500).json({ success: false, message: error.message })
+  }
+})
+
+// ===== 趋势分析 AI 解读与 Excel 报告生成 =====
+
+function trendRangeText(lower, upper, unit) {
+  const hasLo = lower !== null && lower !== undefined && lower !== ''
+  const hasHi = upper !== null && upper !== undefined && upper !== ''
+  const pct = unit === '%'
+  const suffix = unit ? (pct ? '%' : ' ' + unit) : ''
+  const fmt = (v) => String(v).replace(/%/g, '')
+  if (hasLo && hasHi) return `${fmt(lower)} ~ ${fmt(upper)}${suffix}`
+  if (hasLo) return `≥ ${fmt(lower)}${suffix}`
+  if (hasHi) return `≤ ${fmt(upper)}${suffix}`
+  return '应符合规定'
+}
+
+function buildTrendAnalysisPrompt(data, projectName) {
+  const unit = data.unit || ''
+  const u = unit ? ' ' + unit : ''
+  const s = data.stats
+  const fmt = (v) => (v === '-' || v === null || v === undefined) ? '-' : `${v}${u}`
+  const lines = []
+  lines.push('请基于以下药品检验趋势统计数据，输出一份简明、专业的数据分析结论。')
+  lines.push(`品种：${data.drug.name}；规格：${data.drug.spec || '-'}；批准文号：${data.drug.approval_number || '-'}；上市许可持有人：${data.drug.manufacturer || '-'}`)
+  lines.push(`检验项目：${projectName}；单位：${unit || '-'}；标准范围：${trendRangeText(data.lowerLimit, data.upperLimit, unit)}`)
+  lines.push(`统计摘要：样本数 ${s.count}；平均值 ${fmt(s.mean)}；标准偏差 ${fmt(s.sd)}；变异系数 CV ${s.cv === '-' ? '-' : s.cv + '%'}；最小值 ${fmt(s.min)}；最大值 ${fmt(s.max)}`)
+
+  const cl = data.controlLimits
+  if (cl) {
+    const ruleLabel = cl.rule === '3sd' ? '3σ 规则' : cl.rule === '2sd' ? '2σ 规则' : cl.rule === 'westgard' ? 'Westgard 规则' : cl.rule
+    const parts = [`CL ${fmt(cl.mean)}`]
+    if (cl.ucl3 !== null) parts.push(`UCL(+3σ) ${fmt(cl.ucl3)}`)
+    if (cl.lcl3 !== null) parts.push(`LCL(-3σ) ${fmt(cl.lcl3)}`)
+    if (cl.ucl2 !== null) parts.push(`UCL(+2σ) ${fmt(cl.ucl2)}`)
+    if (cl.lcl2 !== null) parts.push(`LCL(-2σ) ${fmt(cl.lcl2)}`)
+    lines.push(`控制限（${ruleLabel}）：${parts.join('，')}`)
+  }
+
+  const ootList = data.history.filter(h => h.oot)
+  const failList = data.history.filter(h => h.statusText === '不合格')
+  lines.push(`OOT 点数：${ootList.length}；不合格点数：${failList.length}`)
+
+  if (ootList.length) {
+    lines.push('OOT 明细：')
+    for (const h of ootList.slice(0, 30)) {
+      lines.push(`- 批号 ${h.batch || '-'}，日期 ${h.testDate || '-'}，结果 ${h.result}${unit ? ' ' + unit : ''}，偏差 ${h.deviation || '-'}`)
+    }
+    if (ootList.length > 30) lines.push(`- 其余 ${ootList.length - 30} 个 OOT 点省略`)
+  }
+  if (failList.length) {
+    lines.push('不合格明细：')
+    for (const h of failList.slice(0, 30)) {
+      lines.push(`- 批号 ${h.batch || '-'}，日期 ${h.testDate || '-'}，结果 ${h.result}${unit ? ' ' + unit : ''}，标准范围 ${h.range || '-'}`)
+    }
+    if (failList.length > 30) lines.push(`- 其余 ${failList.length - 30} 个不合格点省略`)
+  }
+
+  const numeric = data.history.filter(h => h.rawValue !== null)
+  if (numeric.length >= 2) {
+    const ys = numeric.map(h => h.rawValue)
+    const n = ys.length
+    let sx = 0, sy = 0, sxx = 0, sxy = 0
+    for (let i = 0; i < n; i++) {
+      sx += i; sy += ys[i]; sxx += i * i; sxy += i * ys[i]
+    }
+    const denom = n * sxx - sx * sx
+    const slope = denom !== 0 ? (n * sxy - sx * sy) / denom : 0
+    const first = numeric[0], last = numeric[n - 1]
+    lines.push(`走势：首个数据点 ${first.result}（${first.testDate || '-'}），最后数据点 ${last.result}（${last.testDate || '-'}）；线性趋势斜率 ${slope.toFixed(4)}/点，整体${slope > 0 ? '呈上升趋势' : slope < 0 ? '呈下降趋势' : '基本平稳'}。`)
+  }
+
+  lines.push('请用简体中文输出，分为「一、趋势概述」「二、异常点与风险分析」「三、结论与建议」三部分，使用纯文本分段，不要使用 Markdown 表格或代码块，控制在 800 字以内；如无异常点请明确说明。')
+  return lines.join('\n')
+}
+
+function buildLocalTrendSummary(data, reason) {
+  const s = data.stats
+  const u = data.unit ? ' ' + data.unit : ''
+  const fmt = (v) => (v === '-' || v === null || v === undefined) ? '-' : `${v}${u}`
+  const ootCount = data.history.filter(h => h.oot).length
+  const failCount = data.history.filter(h => h.statusText === '不合格').length
+  return [
+    `AI 分析暂不可用：${reason || '未知原因'}`,
+    '',
+    '本地统计摘要：',
+    `- 样本数：${s.count}；平均值：${fmt(s.mean)}；标准偏差：${fmt(s.sd)}；变异系数 CV：${s.cv === '-' ? '-' : s.cv + '%'}`,
+    `- 最小值：${fmt(s.min)}；最大值：${fmt(s.max)}；OOT 点数：${ootCount}；不合格点数：${failCount}`
+  ].join('\n')
+}
+
+async function requestTrendAiAnalysis(data, projectName) {
+  const cfg = loadConfig()
+  const { model } = resolveAiConfig(cfg)
+  const generatedAt = new Date().toLocaleString('zh-CN', { hour12: false })
+  const messages = [
+    {
+      role: 'system',
+      content: '你是药品检验实验室的质量趋势分析专家，擅长依据检验数据判断趋势、OOT 异常和质量风险。仅依据给定数据进行分析，不编造事实，用简体中文输出。'
+    },
+    { role: 'user', content: buildTrendAnalysisPrompt(data, projectName) }
+  ]
+  try {
+    const result = await callAiChat(cfg, messages, { maxTokens: 1600, temperature: 0.2, timeoutMs: 90000 })
+    if (result.error) {
+      return { analysis: buildLocalTrendSummary(data, result.error), error: result.error, model, generatedAt }
+    }
+    return { analysis: result.content.trim().slice(0, 20000), error: '', model, generatedAt }
+  } catch (e) {
+    const reason = e.message || '请求异常'
+    return { analysis: buildLocalTrendSummary(data, reason), error: reason, model, generatedAt }
+  }
+}
+
+async function buildTrendReportWorkbook({ data, projectName, ai, chartBuffer, ootRule }) {
+  const wb = new ExcelJS.Workbook()
+  wb.creator = '药品检验实验室趋势分析系统'
+  wb.created = new Date()
+
+  const COLORS = {
+    primary: 'FF1A237E',
+    light: 'FFE8EAF6',
+    labelBg: 'FFF5F7FA',
+    border: 'FFE0E0E0',
+    text: 'FF37474F',
+    muted: 'FF78909C',
+    ok: 'FF2E7D32',
+    fail: 'FFC62828',
+    warn: 'FFEF6C00'
+  }
+  const thinBorder = { style: 'thin', color: { argb: COLORS.border } }
+  const allBorders = { top: thinBorder, left: thinBorder, bottom: thinBorder, right: thinBorder }
+  const baseFont = { name: 'Microsoft YaHei', size: 10, color: { argb: COLORS.text } }
+  const labelFill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.labelBg } }
+
+  // ===== Sheet 1: 分析报告 =====
+  const ws = wb.addWorksheet('分析报告', { views: [{ showGridLines: false }] })
+  ws.columns = [{ width: 18 }, { width: 24 }, { width: 20 }, { width: 20 }, { width: 24 }, { width: 22 }]
+
+  // 标题
+  ws.mergeCells('A1:F1')
+  const titleCell = ws.getCell('A1')
+  titleCell.value = '药品检验趋势分析报告'
+  titleCell.font = { name: 'Microsoft YaHei', size: 18, bold: true, color: { argb: 'FFFFFFFF' } }
+  titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.primary } }
+  titleCell.alignment = { horizontal: 'center', vertical: 'middle' }
+  ws.getRow(1).height = 36
+
+  const s = data.stats
+  const unit = data.unit || ''
+  const u = unit ? ' ' + unit : ''
+  const fmtVal = (v) => (v === '-' || v === null || v === undefined || v === '') ? '-' : `${v}${u}`
+  const rangeText = trendRangeText(data.lowerLimit, data.upperLimit, unit)
+  const cl = data.controlLimits
+  const loNum = data.lowerLimit !== null && data.lowerLimit !== undefined && data.lowerLimit !== '' ? parseFloat(data.lowerLimit) : null
+  const hiNum = data.upperLimit !== null && data.upperLimit !== undefined && data.upperLimit !== '' ? parseFloat(data.upperLimit) : null
+  const mid = loNum !== null && hiNum !== null && !isNaN(loNum) && !isNaN(hiNum) ? parseFloat(((loNum + hiNum) / 2).toFixed(4)) : null
+  const ootCount = data.history.filter(h => h.oot).length
+  const failCount = data.history.filter(h => h.statusText === '不合格').length
+  const firstDate = data.history.length ? data.history[0].testDate : ''
+  const lastDate = data.history.length ? data.history[data.history.length - 1].testDate : ''
+  const nowText = new Date().toLocaleString('zh-CN', { hour12: false })
+
+  function putPair(row, label1, value1, label2, value2) {
+    ws.getCell(row, 1).value = label1
+    ws.mergeCells(row, 2, row, 3)
+    ws.getCell(row, 2).value = value1
+    ws.getCell(row, 4).value = label2
+    ws.mergeCells(row, 5, row, 6)
+    ws.getCell(row, 5).value = value2
+    for (const col of [1, 2, 4, 5]) {
+      const c = ws.getCell(row, col)
+      c.font = { ...baseFont, bold: col === 1 || col === 4 }
+      c.alignment = { vertical: 'middle', wrapText: true }
+      c.border = allBorders
+      if (col === 1 || col === 4) c.fill = labelFill
+    }
+    ws.getRow(row).height = 21
+  }
+
+  function putWide(row, label, value) {
+    ws.getCell(row, 1).value = label
+    ws.mergeCells(row, 2, row, 6)
+    ws.getCell(row, 2).value = value
+    ws.getCell(row, 1).font = { ...baseFont, bold: true }
+    ws.getCell(row, 1).fill = labelFill
+    ws.getCell(row, 1).alignment = { vertical: 'middle' }
+    ws.getCell(row, 1).border = allBorders
+    ws.getCell(row, 2).font = baseFont
+    ws.getCell(row, 2).alignment = { vertical: 'middle', wrapText: true }
+    ws.getCell(row, 2).border = allBorders
+    ws.getRow(row).height = 21
+  }
+
+  function putSection(row, text) {
+    ws.mergeCells(row, 1, row, 6)
+    const c = ws.getCell(row, 1)
+    c.value = text
+    c.font = { name: 'Microsoft YaHei', size: 12, bold: true, color: { argb: COLORS.primary } }
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.light } }
+    c.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 }
+    ws.getRow(row).height = 26
+  }
+
+  let row = 2
+  putPair(row, '品种名称', data.drug.name || '-', '检验项目', projectName || '-'); row++
+  putPair(row, '规格', data.drug.spec || '-', '批准文号', data.drug.approval_number || '-'); row++
+  putWide(row, '上市许可持有人', data.drug.manufacturer || '-'); row++
+  putPair(row, '标准范围', rangeText, '单位', unit || '-'); row++
+  putPair(row, '数据条数', s.count + ' 条', '统计区间', data.history.length ? `${firstDate || '-'} ~ ${lastDate || '-'}` : '-'); row++
+  putPair(row, '导出时间', nowText, '单位名称', '药品检验实验室'); row++
+
+  putSection(row, '一、统计摘要'); row++
+  putPair(row, '平均值 (Mean)', fmtVal(s.mean), '标准偏差 (SD)', fmtVal(s.sd)); row++
+  putPair(row, '变异系数 (CV)', s.cv === '-' ? '-' : `${s.cv} %`, '样本数', String(s.count)); row++
+  putPair(row, '最小值', fmtVal(s.min), '最大值', fmtVal(s.max)); row++
+  putPair(row, '下限', data.lowerLimit !== null && data.lowerLimit !== '' ? `${data.lowerLimit}${u}` : '-', '上限', data.upperLimit !== null && data.upperLimit !== '' ? `${data.upperLimit}${u}` : '-'); row++
+  putPair(row, '中限', mid !== null ? `${mid}${u}` : '-', 'OOT 判定规则', ootRule === '3sd' ? '3σ 规则' : ootRule === '2sd' ? '2σ 规则' : ootRule === 'westgard' ? 'Westgard 规则' : (ootRule || '-')); row++
+  if (cl) {
+    const ucl = cl.ucl3 !== null ? cl.ucl3 : cl.ucl2
+    const lcl = cl.lcl3 !== null ? cl.lcl3 : cl.lcl2
+    putPair(row, '上控制限 (UCL)', ucl !== null ? `${ucl}${u}` : '-', '下控制限 (LCL)', lcl !== null ? `${lcl}${u}` : '-'); row++
+    if (cl.rule === 'westgard') {
+      putPair(row, 'UCL(+2σ)', `${cl.ucl2}${u}`, 'LCL(-2σ)', `${cl.lcl2}${u}`); row++
+      putPair(row, 'UCL(+3σ)', `${cl.ucl3}${u}`, 'LCL(-3σ)', `${cl.lcl3}${u}`); row++
+    }
+    putPair(row, '中心线 (CL)', `${cl.mean}${u}`, 'OOT 点数', `${ootCount} 点`); row++
+    putPair(row, '不合格点数', `${failCount} 点`, '数据状态', failCount > 0 || ootCount > 0 ? '存在异常' : '正常'); row++
+  } else {
+    putPair(row, 'OOT 点数', `${ootCount} 点`, '不合格点数', `${failCount} 点`); row++
+  }
+
+  // 趋势图
+  putSection(row, '二、趋势图'); row++
+  if (chartBuffer) {
+    const imageId = wb.addImage({ buffer: chartBuffer, extension: 'png' })
+    const imageStartRow = row
+    ws.addImage(imageId, {
+      tl: { col: 0, row: imageStartRow - 1 },
+      ext: { width: 900, height: 300 }
+    })
+    // 图片约占 15 行，预留空间避免与下方内容重叠
+    row = imageStartRow + 17
+  } else {
+    ws.mergeCells(row, 1, row, 6)
+    const c = ws.getCell(row, 1)
+    c.value = '数据点不足或该项目无标准限值，未生成趋势图。'
+    c.font = { ...baseFont, color: { argb: COLORS.muted } }
+    c.alignment = { vertical: 'middle', indent: 1 }
+    ws.getRow(row).height = 24
+    row++
+  }
+
+  // AI 分析
+  putSection(row, '三、AI 数据分析'); row++
+  const aiMeta = `AI 模型：${ai.model || '-'}　生成时间：${ai.generatedAt || '-'}${ai.error ? '　（AI 调用失败，以下为本地统计摘要）' : ''}`
+  ws.mergeCells(row, 1, row, 6)
+  const metaCell = ws.getCell(row, 1)
+  metaCell.value = aiMeta
+  metaCell.font = { ...baseFont, size: 9, color: { argb: COLORS.muted } }
+  metaCell.alignment = { vertical: 'middle', wrapText: true, indent: 1 }
+  ws.getRow(row).height = 20
+  row++
+
+  const aiText = ai.analysis || ''
+  ws.mergeCells(row, 1, row, 6)
+  const aiCell = ws.getCell(row, 1)
+  aiCell.value = aiText
+  aiCell.font = { ...baseFont, size: 11 }
+  aiCell.alignment = { vertical: 'top', horizontal: 'left', wrapText: true, indent: 1 }
+  const aiLines = String(aiText).split(/\r?\n/)
+  const estLines = aiLines.reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 42)), 0)
+  ws.getRow(row).height = Math.min(360, Math.max(80, estLines * 17))
+  // 给 AI 文本区域加边框需要逐行处理，这里用合并单元格区域边框模拟
+  ws.getCell(row, 1).border = allBorders
+  row++
+
+  putSection(row, '四、检验数据明细'); row++
+  ws.mergeCells(row, 1, row, 6)
+  const noteCell = ws.getCell(row, 1)
+  noteCell.value = `共 ${data.history.length} 条数据，完整明细与 OOT/不合格标记见「检验数据明细」工作表。`
+  noteCell.font = { ...baseFont, color: { argb: COLORS.muted } }
+  noteCell.alignment = { vertical: 'middle', indent: 1 }
+  ws.getRow(row).height = 22
+
+  // ===== Sheet 2: 检验数据明细 =====
+  const ws2 = wb.addWorksheet('检验数据明细', { views: [{ state: 'frozen', ySplit: 1 }] })
+  ws2.columns = [{ width: 7 }, { width: 20 }, { width: 14 }, { width: 16 }, { width: 20 }, { width: 12 }, { width: 14 }, { width: 12 }, { width: 10 }]
+  const headerRow = ws2.addRow(['序号', '批号', '报告日期', '检验结果', '标准范围', '偏差', '数据上传者', '状态', 'OOT'])
+  headerRow.height = 24
+  headerRow.eachCell((cell) => {
+    cell.font = { name: 'Microsoft YaHei', size: 10, bold: true, color: { argb: 'FFFFFFFF' } }
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.primary } }
+    cell.alignment = { horizontal: 'center', vertical: 'middle' }
+    cell.border = allBorders
+  })
+  data.history.forEach((h, i) => {
+    const r = ws2.addRow([
+      i + 1,
+      h.batch || '',
+      h.testDate || '',
+      h.result,
+      h.range || '',
+      h.deviation || '-',
+      h.tester || '',
+      h.statusText || '',
+      h.oot ? 'OOT' : ''
+    ])
+    r.height = 19
+    r.eachCell((cell) => {
+      cell.font = { ...baseFont }
+      cell.border = allBorders
+      cell.alignment = { vertical: 'middle', wrapText: true }
+    })
+    r.getCell(1).alignment = { horizontal: 'center', vertical: 'middle' }
+    r.getCell(3).alignment = { horizontal: 'center', vertical: 'middle' }
+    const statusCell = r.getCell(8)
+    statusCell.alignment = { horizontal: 'center', vertical: 'middle' }
+    if (h.statusText === '不合格') statusCell.font = { ...baseFont, bold: true, color: { argb: COLORS.fail } }
+    else if (h.statusText === '预警') statusCell.font = { ...baseFont, bold: true, color: { argb: COLORS.warn } }
+    else statusCell.font = { ...baseFont, color: { argb: COLORS.ok } }
+    const ootCell = r.getCell(9)
+    ootCell.alignment = { horizontal: 'center', vertical: 'middle' }
+    if (h.oot) {
+      ootCell.value = 'OOT'
+      ootCell.font = { ...baseFont, bold: true, color: { argb: COLORS.fail } }
+      ootCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFEBEE' } }
+    }
+  })
+  ws2.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: 9 } }
+
+  // ===== Sheet 3: AI 数据分析全文 =====
+  const ws3 = wb.addWorksheet('AI 数据分析')
+  ws3.columns = [{ width: 110 }]
+  ws3.mergeCells('A1:A1')
+  const t3 = ws3.getCell('A1')
+  t3.value = 'AI 数据分析'
+  t3.font = { name: 'Microsoft YaHei', size: 14, bold: true, color: { argb: 'FFFFFFFF' } }
+  t3.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.primary } }
+  t3.alignment = { horizontal: 'center', vertical: 'middle' }
+  ws3.getRow(1).height = 28
+  const m3 = ws3.getCell('A2')
+  m3.value = aiMeta
+  m3.font = { ...baseFont, size: 9, color: { argb: COLORS.muted } }
+  m3.alignment = { vertical: 'middle', wrapText: true }
+  ws3.getRow(2).height = 20
+  ws3.views = [{ state: 'frozen', ySplit: 2 }]
+  for (const line of aiLines) {
+    const r = ws3.addRow([line])
+    r.height = Math.max(18, Math.ceil(Math.max(1, line.length) / 52) * 17)
+    const c = r.getCell(1)
+    c.font = { ...baseFont, size: 11 }
+    c.alignment = { vertical: 'top', horizontal: 'left', wrapText: true }
+  }
+
+  const out = await wb.xlsx.writeBuffer()
+  return Buffer.from(out)
+}
+
+
+// 导出趋势分析 Excel 报告（含趋势图、数据明细、AI 分析）
+app.post('/api/analysis/export', async (req, res) => {
+  try {
+    const { drugId, drugName, projectName, dateFrom, dateTo, chartImage } = req.body || {}
+    if (!projectName) return res.status(400).json({ success: false, message: '缺少检验项目名称' })
+
+    const result = await computeAnalysisData({ drugId, drugName, projectName, dateFrom, dateTo })
+    if (!result.success) return res.status(400).json({ success: false, message: result.message })
+
+    const data = result.data
+    let chartBuffer = null
+    if (typeof chartImage === 'string' && chartImage.trim()) {
+      const base64 = chartImage.trim().replace(/^data:image\/png;base64,/i, '')
+      if (base64.length <= 8 * 1024 * 1024) {
+        try {
+          const buf = Buffer.from(base64, 'base64')
+          if (buf.length > 100) chartBuffer = buf
+        } catch {}
+      }
+    }
+
+    const ai = await requestTrendAiAnalysis(data, projectName)
+    const buffer = await buildTrendReportWorkbook({
+      data,
+      projectName,
+      ai,
+      chartBuffer,
+      ootRule: data.ootRule
+    })
+
+    const safeName = String(data.drug.name || '趋势分析').replace(/[\\/:*?"<>|]/g, '_')
+    const safeProject = String(projectName || '').replace(/[\\/:*?"<>|]/g, '_')
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+    const fileName = `趋势分析报告_${safeName}_${safeProject}_${stamp}.xlsx`
+    const encoded = encodeURIComponent(fileName)
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    res.setHeader('Content-Disposition', `attachment; filename="trend_report_${stamp}.xlsx"; filename*=UTF-8''${encoded}`)
+    res.setHeader('Content-Length', buffer.length)
+    res.send(buffer)
+  } catch (error) {
+    console.error('/api/analysis/export error:', error.message)
+    res.status(500).json({ success: false, message: '导出失败：' + error.message })
   }
 })
 
